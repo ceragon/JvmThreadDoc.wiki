@@ -60,15 +60,27 @@ void GangWorker::loop() {
     signal_task_done();
   }
 }
+WorkData GangWorker::wait_for_task() {
+    return gang()->dispatcher()->worker_wait_for_task();
+}
+WorkData worker_wait_for_task() {
+    return WorkData(_task, worker_id);
+}
 ```
 
 该线程池会等待新的任务对象WorkData，而WorkData对象的添加位于下面的方法
 ```c++
+
 void WorkGang::run_task(AbstractGangTask* task) {
     run_task(task, active_workers());
 }
+void WorkGang::run_task(AbstractGangTask* task, uint num_workers) {
+    _dispatcher->coordinator_execute_on_workers(task, num_workers);
+}
+void coordinator_execute_on_workers(AbstractGangTask* task, uint num_workers) {
+    _task        = task;
+}
 ```
-
 # 任务列表
 Task 的整理如下
 
