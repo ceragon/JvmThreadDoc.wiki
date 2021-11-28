@@ -5,7 +5,7 @@
 |线程名称|数量|源码位置|深入解读|
 |---|---|---|---|
 |Java|N|无|无|
-|GC Thread|N|cmsHeap.cpp:76||
+|GC Thread|N|cmsHeap.cpp:76|[GC-Thread](/cms/thread/GC-Thread)|
 |CMS Thread|N|concurrentMarkSweepGeneration.cpp:537||
 |CMS Main Thread|1|concurrentMarkSweepThread.cpp:106||
 |VMThread|1|thread.cpp:3820||
