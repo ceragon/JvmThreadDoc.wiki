@@ -1,6 +1,7 @@
 # CMS Main Thread
 ## 创建过程
 ```c++
+// concurrentMarkSweepThread.cpp
 ConcurrentMarkSweepThread::ConcurrentMarkSweepThread(CMSCollector* collector)
         : ConcurrentGCThread() {
     set_name("CMS Main Thread");
@@ -43,4 +44,56 @@ void ConcurrentMarkSweepThread::run_service() {
 
 ## 任务列表
 ### collect_in_background
-用于CMS垃圾回收的流程控制，或者状态切换。
+用于CMS垃圾回收的流程控制，或者状态切换。各个状态的核心方法整理如下：
+
+```c++
+void CMSCollector::collect_in_background(GCCause::Cause cause) {
+    switch (_collectorState) {
+      case InitialMarking:
+        ReleaseForegroundGC x(this);
+        stats().record_cms_begin();
+        VM_CMS_Initial_Mark initial_mark_op(this);
+        VMThread::execute(&initial_mark_op);
+        break;
+      case Marking:
+        markFromRoots()
+        break;
+      case Precleaning:
+        preclean();
+        break;
+      case AbortablePreclean:
+        abortable_preclean();
+        break;
+      case FinalMarking:
+        ReleaseForegroundGC x(this);
+        VM_CMS_Final_Remark final_remark_op(this);
+        VMThread::execute(&final_remark_op);
+        break;
+      case Sweeping:
+        sweep();
+      case Resizing: {
+        {
+          ReleaseForegroundGC x(this);   // unblock FG collection
+          MutexLockerEx       y(Heap_lock, Mutex::_no_safepoint_check_flag);
+          CMSTokenSync        z(true);   // not strictly needed.
+          if (_collectorState == Resizing) {
+            compute_new_size();
+            save_heap_summary();
+            _collectorState = Resetting;
+          }
+        }
+        break;
+      }
+      case Resetting:
+        reset_concurrent();
+        MetaspaceGC::set_should_concurrent_collect(false);
+        stats().record_cms_end();
+        break;
+      case Idling:
+      default:
+        ShouldNotReachHere();
+        break;
+    }
+  }
+}
+```
