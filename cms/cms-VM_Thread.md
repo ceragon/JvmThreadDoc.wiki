@@ -32,3 +32,11 @@ void VMThread::loop() {
 ## 任务列表
 ### loop
 位置：VMThread::loop
+
+### execute
+位置：VMThread::execute
+
+该接口调用方有137个，涉及多个垃圾回收器和其他方法。下面只列举CMS相关
+#### VM_CMS_Initial_Mark
+#### VM_CMS_Final_Remark
+#### VM_GenCollectFullConcurrent

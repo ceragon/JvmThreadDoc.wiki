@@ -36,6 +36,9 @@ class CMSSynchronousYieldRequest: public StackObj {
     CMSSynchronousYieldRequest() {
         ConcurrentMarkSweepThread::increment_pending_yields();
     }
+    ~CMSSynchronousYieldRequest() {
+        ConcurrentMarkSweepThread::decrement_pending_yields();
+    }
 }
 ```
 
@@ -44,7 +47,8 @@ class CMSSynchronousYieldRequest: public StackObj {
 2. ConcurrentMarkSweepGeneration::expand_and_allocate
 3. ConcurrentMarkSweepThread::synchronize
 ### 原因一
-猜测：任何在老年代申请空间的行为都会触发并发标记任务的中断
+猜测：并发标记期间，任何在老年代分配内存的行为，会在分配开始到分配结束这段时间满足线程中断的一个必要条件。
+> 因为线程的中断是一个自检查行为，即使满足了中断条件，但没有到检查点也不会中断
 ```c++
 // concurrentMarkSweepGeneration.cpp
 HeapWord* ConcurrentMarkSweepGeneration::allocate(size_t size, bool tlab) {
