@@ -247,6 +247,9 @@ void GenCollectedHeap::do_collection(bool           full,
 1. checkpointRootsFinal 的执行顺序是 CMS Main Thread -> VM Thread -> GC Thread
 2. do_full_collection 的执行有种，其中一种是：未知 Thread -> VM Thread -> GC Thread
 3. satisfy_failed_allocation 待定
+
+详细解析详见 [ParNewGenTask](cms-CC_Thread-ParNewGenTask)
+
 ## ParNewRefProcTaskProxy
 ```c++
 // parNewGeneration.cpp

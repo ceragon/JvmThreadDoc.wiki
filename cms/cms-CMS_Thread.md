@@ -74,4 +74,4 @@ void CMSCollector::collect_in_background(GCCause::Cause cause) {
 因为collect_in_background 是在CMS Main Thread中循环执行，所以顺序为 CMS Main Thread -> CMS Thread
 #### 中断原因
 该线程池的特性是task可以被中断，且中断后还能继续执行。主要工作是在并发标记阶段执行标记工作。但是什么原因会导致中断呢？下面探究一下。
-中断原因 
+[中断原因](cms-CMS_Thread-yield)
