@@ -1,11 +1,12 @@
 # CMSParInitialMarkTask
-## 源码如下
+
+## ti如下
+
 ```c++
 void CMSParInitialMarkTask::work(uint worker_id) {
   elapsedTimer _timer;
   ResourceMark rm;
   HandleMark   hm;
-
   // ---------- scan from roots --------------
   _timer.start();
   CMSHeap* heap = CMSHeap::heap();
@@ -13,6 +14,7 @@ void CMSParInitialMarkTask::work(uint worker_id) {
 
   // ---------- young gen roots --------------
   {
+      // 这
     work_on_young_gen_roots(&par_mri_cl);
     _timer.stop();
   }
