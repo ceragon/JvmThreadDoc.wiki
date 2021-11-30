@@ -18,3 +18,24 @@
 |Sweeper thread|1|compileBroker.cpp:921||
 |Common-Cleaner|1|CleanerFactory.java:48||
 |VM Periodic Task Thread|1|thread.cpp:1515||
+
+# G1 GC 的线程模型
+
+|线程名称|数量|源码位置|深入解读|
+|---|---|---|---|
+|Java|N|无|无|
+|GC Thread|N|g1CollectedHeap.cpp:1459|[GC Thread](cms-GC_Thread)|
+|G1 Main Marker|1|g1ConcurrentMarkThread.cpp:87|[G1 Main Marker](cms-CMS_Thread)|
+|G1 Conc|N|g1ConcurrentMark.cpp:436|[G1 Conc](cms-CMS_Main_Thread)|
+|G1 Refine|N|g1ConcurrentRefineThread.cpp:55|[G1 Refine](cms-CMS_Main_Thread)|
+|G1 Young RemSet Sampling|1|g1YoungRemSetSamplingThread.cpp:41|[G1 Young RemSet Sampling](cms-CMS_Main_Thread)|
+|VMThread|1|thread.cpp:3820|[VM Thread](cms-VM_Thread)|
+|Reference Handler|1|Reference.java:297||
+|Finalizer|1|Finalizer.java:149||
+|Signal Dispatch|1|os.cpp:450||
+|Service Thread|1|serviceThread.cpp:48||
+|C1 CompilerThread|1|compileBroker.cpp:904||
+|C2 CompilerThread|1|compileBroker.cpp:884||
+|Sweeper thread|1|compileBroker.cpp:921||
+|Common-Cleaner|1|CleanerFactory.java:48||
+|VM Periodic Task Thread|1|thread.cpp:1515||

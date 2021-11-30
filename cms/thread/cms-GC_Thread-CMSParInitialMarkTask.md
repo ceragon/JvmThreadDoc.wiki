@@ -1,6 +1,6 @@
 # CMSParInitialMarkTask
 
-## ti如下
+## task的主体逻辑
 
 ```c++
 void CMSParInitialMarkTask::work(uint worker_id) {
@@ -14,7 +14,6 @@ void CMSParInitialMarkTask::work(uint worker_id) {
 
   // ---------- young gen roots --------------
   {
-      // 这
     work_on_young_gen_roots(&par_mri_cl);
     _timer.stop();
   }
