@@ -24,7 +24,7 @@
 |线程名称|数量|源码位置|深入解读|
 |---|---|---|---|
 |Java|N|无|无|
-|GC Thread|N|g1CollectedHeap.cpp:1459|[GC Thread](cms-GC_Thread)|
+|GC Thread|N|g1CollectedHeap.cpp:1459|[GC Thread](g1-GC_Thread)|
 |G1 Main Marker|1|g1ConcurrentMarkThread.cpp:87|[G1 Main Marker](cms-CMS_Thread)|
 |G1 Conc|N|g1ConcurrentMark.cpp:436|[G1 Conc](cms-CMS_Main_Thread)|
 |G1 Refine|N|g1ConcurrentRefineThread.cpp:55|[G1 Refine](cms-CMS_Main_Thread)|
