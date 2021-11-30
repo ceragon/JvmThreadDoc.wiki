@@ -97,9 +97,9 @@ void coordinator_execute_on_workers(AbstractGangTask* task, uint num_workers) {
 |PrintOnErrorClosure|常规||||
 |GcThreadCountClosure|常规||||
 |print_on|常规|AbstractWorkGang::print_worker_threads_on|||
-|G1PretouchTask|G1|G1PageBasedVirtualSpace::pretouch|| CMS Main -> VM -> GC|
-|ParallelSPCleanupTask|未知|SafepointSynchronize::do_cleanup_tasks|重标记任务|CMS Main -> VM -> GC|
-|G1ParallelCleaningTask|G1|G1CollectedHeap::complete_cleaning|CMS的引用处理任务|CMS Main -> VM -> GC|
+|G1PretouchTask|G1|G1PageBasedVirtualSpace::pretouch|||
+|ParallelSPCleanupTask|未知|SafepointSynchronize::do_cleanup_tasks|重标记任务||
+|G1ParallelCleaningTask|G1|G1CollectedHeap::complete_cleaning|CMS的引用处理任务||
 |G1ParTask|G1|ParNewGeneration::collect|||
 |G1FreeCollectionSetTask|G1|G1CollectedHeap::free_collection_set|||
 |G1StringAndSymbolCleaningTask|G1|G1CollectedHeap::partial_cleaning|||
