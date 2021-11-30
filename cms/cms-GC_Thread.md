@@ -1,4 +1,5 @@
-# 创建过程
+# GC Thread
+## 创建过程
 1. 声明位于：CMSHeap::CMSHeap中
 ```c++
 CMSHeap::CMSHeap(GenCollectorPolicy *policy) :
@@ -45,7 +46,7 @@ AbstractGangWorker* WorkGang::allocate_worker(uint worker_id) {
   return new GangWorker(this, worker_id);
 }
 ```
-# run方法
+## run方法
 线程启动后要执行的第一个方法就是run方法，GangWorker的run方法内容如下：
 ```c++
 //workgroup.cpp
@@ -81,7 +82,7 @@ void coordinator_execute_on_workers(AbstractGangTask* task, uint num_workers) {
     _task        = task;
 }
 ```
-# 任务列表
+## 任务列表
 Task 的整理如下
 
 |任务名称|分类|位置|备注|创建过程|
