@@ -92,7 +92,10 @@ void coordinator_execute_on_workers(AbstractGangTask* task, uint num_workers) {
 }
 ```
 ## 任务列表
-|任务名称|分类|位置|备注|创建过程|
+
+通过查找两个run_task()方法的引用，并且过滤掉非G1 GC涉及到的任务，整理了如下信息。以下的Task都会在GC Thread中被执行:
+
+|任务名称|分类|位置|备注|解析|
 |---|---|---|---|---|
 |PrintOnErrorClosure|常规||||
 |GcThreadCountClosure|常规||||
