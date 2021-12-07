@@ -182,13 +182,13 @@ HeapWord* G1CollectedHeap::do_collection_pause(size_t word_size,
     VMThread::execute(&op);
 }
 ```
-7. 关于位置一
+7. 关于位置一，尝试分配大对象空间时，有可能触发
 ```c++
 HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
     
 }
 ```
-8. 关于位置二
+8. 关于位置二, 尝试分配大对象空间或者尝试分配空间的时候
 ```c++
 HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
     if (should_try_gc) {
