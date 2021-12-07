@@ -88,7 +88,7 @@ void G1ConcurrentMarkThread::run_service() {
 
 ## 触发方式
 
-1. 上面的run_service() 方法会在 sleep_before_next_cycle() 处等待
+1. 上面的run_service() 方法会在 sleep_before_next_cycle() 处等待，其中 CGC_Lock 是一个Monitor，关于monitor的解析，详见 [Monitor](Monitor)
 
 ```c++
 void G1ConcurrentMarkThread::sleep_before_next_cycle() {
