@@ -215,7 +215,9 @@ void* Arena::operator new(size_t size, MEMFLAGS flags) throw() {
     return (void *) AllocateHeap(size, flags, CALLER_PC);
 }
 ```
+
 3. AllocateHeap 内容如下：
+
 ```c++
 char* AllocateHeap(size_t size,
                    MEMFLAGS flags,
@@ -225,7 +227,9 @@ char* AllocateHeap(size_t size,
     return p;
 }
 ```
+
 4. 继续查看 os::malloc 方法
+
 ```c++
 void* os::malloc(size_t size, MEMFLAGS memflags, const NativeCallStack& stack) {
     // size 的值是64
@@ -235,6 +239,9 @@ void* os::malloc(size_t size, MEMFLAGS memflags, const NativeCallStack& stack) {
     ptr = (u_char*)::malloc(alloc_size);
 }
 ```
+
+5. 暂时的结论就是在线程启动之后就会申请一块专属空间, size是112
+
 ### 空间的分配
 
 1. 接着再来看 allocate_bytes 这个方法
@@ -246,6 +253,54 @@ inline char* ResourceArea::allocate_bytes(size_t size, AllocFailType alloc_failm
 void* Amalloc(size_t x, AllocFailType alloc_failmode = AllocFailStrategy::EXIT_OOM) {
     if (!check_for_overflow(x, "Arena::Amalloc", alloc_failmode))
       return NULL;
-    
+    // _hwm 当前内存分配的起始指针，_max 可用内存结束的指针
+    if (_hwm + x > _max) {
+        // 需要扩展
+        return grow(x, alloc_failmode);
+    } else {
+        char *old = _hwm;
+        _hwm += x;
+        return old;
+    }    
 }
 ```
+
+2. 先看下检查溢出的方法 check_for_overflow，如果指针超出64位指针最大值就oom。一般情况下是不太可能的。
+
+```c++
+bool check_for_overflow(size_t request, const char* whence,
+      AllocFailType alloc_failmode = AllocFailStrategy::EXIT_OOM) const {
+    // UINTPTR_MAX 的值是 18446744073709551615UL 对应就是 64位指针的最大值
+    if (UINTPTR_MAX - request < (uintptr_t)_hwm) {
+        if (alloc_failmode == AllocFailStrategy::RETURN_NULL) {
+            return false;
+        }
+        signal_out_of_memory(request, whence);
+    }
+    return true;
+}
+```
+
+3. 看下grow方法，大致就是申请32k的空间
+
+```c++
+void* Arena::grow(size_t x, AllocFailType alloc_failmode) {
+    // 至少申请 Chunk::size 的空间，对应的是 32*K - 40
+    size_t len = MAX2(x, (size_t) Chunk::size);
+    Chunk *k = _chunk;
+    _chunk = new (alloc_failmode, len) Chunk(len);
+    if (k){
+        k->set_next(_chunk);  
+    }else {
+        _first = _chunk;
+    }
+    _hwm  = _chunk->bottom();     // Save the cached hwm, max
+    _max =  _chunk->top();
+    set_size_in_bytes(size_in_bytes() + len);
+    void* result = _hwm;
+    _hwm += x;
+    return result;
+}
+```
+
+4. 如果不需要grow空间的，直接将起始指针增加 请求的空间数并返回头地址
