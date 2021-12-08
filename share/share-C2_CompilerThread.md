@@ -22,6 +22,31 @@ JavaThread* CompileBroker::make_thread(jobject thread_handle, CompileQueue* queu
 }
 ```
 
+3. 这里额外说明一下，new CompilerThread() 会调用父类的构造，而 CompilerThread 的默认构造如下
+
+```c++
+CompilerThread::CompilerThread(CompileQueue* queue,
+                               CompilerCounters* counters)
+                               : JavaThread(&compiler_thread_entry) {
+}
+JavaThread::JavaThread(ThreadFunction entry_point, size_t stack_sz) :
+                       Thread() {
+}
+Thread::Thread() {
+}
+```
+
+4. 从直觉上看，代码会按照上面的顺序倒序执行（因为会优先调用父类的构造方法），但通过断点发现实际先执行了如下的方法.该方法的作用是分配线程的栈空间
+
+```c++
+class Thread: public ThreadShadow {
+    public:
+        void* operator new(size_t size) throw() {
+            return allocate(size, true); 
+        }
+}
+```
+
 ## run 方法
 
 1. 线程的 run 方法如下, 同样省略不关心的代码
@@ -29,6 +54,9 @@ JavaThread* CompileBroker::make_thread(jobject thread_handle, CompileQueue* queu
 ```c++
 void JavaThread::run() {
     thread_main_inner();
+}
+void* Arena::operator new(size_t size, MEMFLAGS flags) throw() {
+  return (void *) AllocateHeap(size, flags, CALLER_PC);
 }
 ```
 
@@ -94,7 +122,9 @@ void CompileBroker::invoke_compiler_on_method(CompileTask* task) {
     comp->compile_method(&ci_env, target, osr_bci, directive);
 }
 ```
+
 3. 继续追踪 compile_method
+
 ```c++
 void C2Compiler::compile_method(ciEnv* env, ciMethod* target, int entry_bci, DirectiveSet* directive) {
     while (!env->failing()) {
@@ -104,6 +134,7 @@ void C2Compiler::compile_method(ciEnv* env, ciMethod* target, int entry_bci, Dir
 ```
 
 4. 编译的主体逻辑在 Compile 的构造函数中, 我完全看不懂里面的内容，但我知道这个方法一定会产生一个输出结果，所以省略无关代码，只看输出内容
+
 ```c++
 Compile::Compile( ciEnv* ci_env, C2Compiler* compiler, ciMethod* target, int osr_bci,
                   bool subsume_loads, bool do_escape_analysis, bool eliminate_boxing, DirectiveSet* directive){
@@ -113,6 +144,7 @@ Compile::Compile( ciEnv* ci_env, C2Compiler* compiler, ciMethod* target, int osr
 ```
 
 5. 貌似这个Code_Gen 方法才是主体，里面的逻辑我还是看不懂，所以你懂的
+
 ```c++
 void Compile::Code_Gen() {
     // 我也认识这个单词，输出或者导出
@@ -121,6 +153,7 @@ void Compile::Code_Gen() {
 ```
 
 6. 看下 Output 方法
+
 ```c++
 void Compile::Output() {
     uint* blk_starts = NEW_RESOURCE_ARRAY(uint, _cfg->number_of_blocks() + 1);
@@ -135,25 +168,34 @@ void Compile::Output() {
 7. 我不关心往cb里中填充了什么内容，我只关心这些内容存在了内存的什么位置,可以看到主要是 NEW_RESOURCE_ARRAY 这个方法
 
 ## C2 编译的内存占用分析
+
 1. C2 线程申请内存的代码
+
 ```c++
 #define NEW_RESOURCE_ARRAY(type, size)\
   (type*) resource_allocate_bytes((size) * sizeof(type))
 ```
+
 2. 实际方法
+
 ```c++
 extern char* resource_allocate_bytes(size_t size, AllocFailType alloc_failmode) {
     return Thread::current()->resource_area()->allocate_bytes(size, alloc_failmode);
 }
 ```
+
 3. allocate_bytes 应该就是分配空间的方法，关键要看 resource_area() 这个方法导致是什么区域
+
 ```c++
 Thread::Thread() {
     set_resource_area(new (mtThread)ResourceArea());
 }
 ```
 
-4. ResourceArea 的构造方法如下：
+### ResourceArea 的构造
+
+1. ResourceArea 的构造方法如下：
+
 ```c++
 ResourceArea(MEMFLAGS flags = mtThread) : Arena(flags) {
 }
@@ -166,7 +208,37 @@ Arena::Arena(MEMFLAGS flag) : _flags(flag), _size_in_bytes(0) {
 }
 ```
 
-5. 接着再来看 allocate_bytes 这个方法
+2. 需要注意的是这么在编译器中看到的构造函数调用，实际调试的结果是执行了下面的方法, 且size的值是64
+
+```c++
+void* Arena::operator new(size_t size, MEMFLAGS flags) throw() {
+    return (void *) AllocateHeap(size, flags, CALLER_PC);
+}
+```
+3. AllocateHeap 内容如下：
+```c++
+char* AllocateHeap(size_t size,
+                   MEMFLAGS flags,
+                   const NativeCallStack& stack,
+                   AllocFailType alloc_failmode /* = AllocFailStrategy::EXIT_OOM*/) {
+    char* p = (char*) os::malloc(size, flags, stack);
+    return p;
+}
+```
+4. 继续查看 os::malloc 方法
+```c++
+void* os::malloc(size_t size, MEMFLAGS memflags, const NativeCallStack& stack) {
+    // size 的值是64
+    const size_t alloc_size = GuardedMemory::get_total_size(size + nmt_header_size);
+    // alloc_size 的值是 112
+    u_char* ptr;
+    ptr = (u_char*)::malloc(alloc_size);
+}
+```
+### 空间的分配
+
+1. 接着再来看 allocate_bytes 这个方法
+
 ```c++
 inline char* ResourceArea::allocate_bytes(size_t size, AllocFailType alloc_failmode) {
     return (char*)Amalloc(size, alloc_failmode);
