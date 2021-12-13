@@ -1,6 +1,6 @@
 # 关于 env
 
-通过调用栈的分析，可以得出使用那种方式构造的 env
+通过调用栈的分析，可以得出使用哪种方式构造的 env
 
 ## 定位
 
@@ -28,8 +28,9 @@ void ciObjectFactory::initialize() {
 
 ```c++
 ciEnv::ciEnv(Arena* arena) : _ciEnv_arena(mtCompiler) {
-    
+  CompilerThread* current_thread = CompilerThread::current();
+  current_thread->set_env(this);
 }
 ```
 
-4. 而ciEnv 的单参构造只有这一个函数
+4. 上面方法将 env 存在了编译线程的一个成员变量上

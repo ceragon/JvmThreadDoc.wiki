@@ -303,12 +303,96 @@ void* Amalloc(size_t x, AllocFailType alloc_failmode = AllocFailStrategy::EXIT_O
     }
 }
 ```
-4. 在 ResourceObj 构造结束后, 下面的方法被调用
+4. 在 ResourceObj 构造结束后, 下面的方法被调用。可以看到，在出问题的代码那里用到的 arena()，就是就是 [arena 创建](https://github.com/ceragon/JvmThreadDoc/wiki/other_c2-bug#arena-%E7%9A%84%E5%88%9B%E5%BB%BA)
 ```c++
-ciObjectFactory::ciObjectFactory(Arena* arena,
-                                 int expected_size) {
+ciObjectFactory::ciObjectFactory(Arena* arena, int expected_size) {
     _arena = arena;
     _ci_metadata = new (arena) GrowableArray<ciMetadata*>(arena, expected_size, 0, NULL);
     // 此时 arena 剩余
 }
+Arena* arena() { return _arena; }
 ```
+
+## ciMethod 的初始化
+1. 再一次回顾疑似问题的代码
+
+```c++
+ciMetadata* ciObjectFactory::create_new_metadata(Metadata* o) {
+    return new (arena()) ciMethod(h_m, holder);
+}
+```
+
+2. 这里的new 操作符重载，且是 [placement new](https://blog.csdn.net/linuxheik/article/details/80449059) 的类型，所以实际调用的是下面的方法。其中 size 参数就是 ciMethod 对象的大小，我调试的结果是 176
+```c++
+void* ResourceObj::operator new(size_t size, Arena *arena) throw() {
+  address res = (address)arena->Amalloc(size);
+  return res;
+}
+```
+
+3. 再继续查看 Amalloc 的方法，其中 check_for_overflow 肯定不会出问题。
+
+```c++
+bool check_for_overflow(size_t request, const char* whence,
+      AllocFailType alloc_failmode = AllocFailStrategy::EXIT_OOM) const {
+    // UINTPTR_MAX 的值是 指针的最大值，很明显指针怎么都不可能那么大
+    // UINTPTR_MAX = (18446744073709551615UL)
+    if (UINTPTR_MAX - request < (uintptr_t)_hwm) {
+      if (alloc_failmode == AllocFailStrategy::RETURN_NULL) {
+        return false;
+      }
+      signal_out_of_memory(request, whence);
+    }
+    return true;
+ }
+void* Amalloc(size_t x, AllocFailType alloc_failmode = AllocFailStrategy::EXIT_OOM) {
+    x = ARENA_ALIGN(x);
+    if (!check_for_overflow(x, "Arena::Amalloc", alloc_failmode))
+      return NULL;
+    if (_hwm + x > _max) {
+      return grow(x, alloc_failmode);
+    } else {
+      char *old = _hwm;
+      _hwm += x;
+      return old;
+    }
+}
+```
+
+4. 继续查看grow的方法内容，其中 Chunk::size 是 32 * 1024 - 40
+```c++
+void* Arena::grow(size_t x, AllocFailType alloc_failmode) {
+    size_t len = MAX2(x, (size_t) Chunk::size);
+    Chunk *k = _chunk;            // Get filled-up chunk address
+  _chunk = new (alloc_failmode, len) Chunk(len);
+  if (_chunk == NULL) {
+    _chunk = k;                 // restore the previous value of _chunk
+    return NULL;
+  }
+  if (k) k->set_next(_chunk);   // Append new chunk to end of linked list
+  else _first = _chunk;
+  _hwm  = _chunk->bottom();     // Save the cached hwm, max
+  _max =  _chunk->top();
+  set_size_in_bytes(size_in_bytes() + len);
+  void* result = _hwm;
+  _hwm += x;
+  return result;
+}
+```
+
+5. 考虑到其他代码出问题的概率不高，所以深入查看 new Chunk 的代码
+```c++
+void* Chunk::operator new(size_t requested_size, size_t length) throw() {
+  return CHeapObj::operator new(requested_size + length);
+}
+```
+
+6. 继续查看 CHeapObj 的 new 方法，最后调用了malloc
+
+```c++
+void* CHeapObj::operator new(size_t size) throw() {
+  return (void *) malloc(size);
+}
+```
+
+7. 
