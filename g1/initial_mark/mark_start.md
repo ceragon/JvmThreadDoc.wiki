@@ -39,13 +39,69 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
 }
 ```
 
-# 完整流程
-通过查阅Jdk源码，得到以下4个流程会执行 **是否需要开始并发标记** 这个方法
-1. young gc 
+## 大对象分配
 
-# 附录
+大对象分配过程中，也会触发 need_to_start_conc_mark()，但是满足条件后并不会触发并发标记，而是尝试进行一次Full Gc。
 
-## G1 Main Marker 的状态
+### 大对象的定义
+
+```c++
+static bool is_humongous(size_t word_size) {
+    // 判断是否是一个大对象
+    return word_size > _humongous_object_threshold_in_words;
+}
+G1CollectedHeap::G1CollectedHeap(G1CollectorPolicy* collector_policy){
+    // 大对象阈值的赋值
+    _humongous_object_threshold_in_words = humongous_threshold_for(HeapRegion::GrainWords);
+}
+static size_t humongous_threshold_for(size_t region_size) {
+    // 阈值是 单个region大小的一半，region的值是 1024 * 1024 ~ 32 * 1024 *1024 之间
+    // 这里的单位是字，如果是64位jvm，则实际字节数就是 region_size * 8
+    return (region_size / 2);
+}
+```
+
+### 流程分析
+
+1. 大对象分配逻辑
+
+```c++
+HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
+    // 省略代码
+    if (g1_policy()->need_to_start_conc_mark("concurrent humongous allocation", word_size)) {
+        collect(GCCause::_g1_humongous_allocation);
+    }
+    // 省略代码
+}
+```
+
+2. 可以看到满足并发标记条件之后，会直接调用收集逻辑
+
+```c++
+bool G1CollectedHeap::should_do_concurrent_full_gc(GCCause::Cause cause) {
+    // 只要是 大对象分配，就会返回true
+    switch (cause) {
+        case GCCause::_gc_locker:               return GCLockerInvokesConcurrent;
+        case GCCause::_g1_humongous_allocation: return true;
+        default:                                return is_user_requested_concurrent_full_gc(cause);
+    }
+}
+void G1CollectedHeap::collect(GCCause::Cause cause) {
+    if (should_do_concurrent_full_gc(cause)) {
+        // 这里一定会进来
+        VM_G1CollectForAllocation op(0,     /* word_size */
+                                   gc_count_before,
+                                   cause,
+                                   true,  /* should_initiate_conc_mark */
+                                   g1_policy()->max_pause_time_ms());
+        VMThread::execute(&op);
+    }
+}
+```
+
+## 附录
+
+### G1 Main Marker 的状态
 
 ```c++
 enum State {
