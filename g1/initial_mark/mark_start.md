@@ -1,8 +1,8 @@
-# 启动G1并发标记的流程
+# 并发标记
 
 ## 启动条件
 
-简要概述就是，当老年代的空间占用超过阈值之后就会满足触发并发标记的必要条件，如果当前不是正在并发标记或者上一次并发标记的结果触发了MixGC
+简要概述就是，在老年代分配一个对象后，若老年代的空间占用超过了阈值就会满足触发并发标记的必要条件
 
 ```c++
 bool G1Policy::about_to_start_mixed_phase() const {
@@ -39,9 +39,10 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
 }
 ```
 
-## 大对象分配
+## 大对象执行流程
 
-大对象分配过程中，也会触发 need_to_start_conc_mark()，但是满足条件后并不会触发并发标记，而是尝试进行一次Full Gc。
+- 由于大对象会直接在老年代分配，所以也会触发 need_to_start_conc_mark() 的判定，满足条件之后异步启动并发标记。
+- 下面看下大对象的定义是什么
 
 ### 大对象的定义
 
@@ -69,6 +70,8 @@ static size_t humongous_threshold_for(size_t region_size) {
 HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
     // 省略代码
     if (g1_policy()->need_to_start_conc_mark("concurrent humongous allocation", word_size)) {
+        // 如果满足条件就会执行“收集”方法
+        // 这里调用的collect，但结合上下文可知，只是为了在安全点中触发初始标记
         collect(GCCause::_g1_humongous_allocation);
     }
     // 省略代码
@@ -88,7 +91,7 @@ bool G1CollectedHeap::should_do_concurrent_full_gc(GCCause::Cause cause) {
 }
 void G1CollectedHeap::collect(GCCause::Cause cause) {
     if (should_do_concurrent_full_gc(cause)) {
-        // 这里一定会进来
+        // 查看 should_do_concurrent_full_gc 方法的内容，结合上下文可知这里一定会进来
         VM_G1CollectForAllocation op(0,     /* word_size */
                                    gc_count_before,
                                    cause,
@@ -98,6 +101,24 @@ void G1CollectedHeap::collect(GCCause::Cause cause) {
     }
 }
 ```
+
+3. 对于这行代码 VMThread::execute(),可以参考 [VM Thread](g1-VM_Thread)。调用之后会在异步在VM Thread中执行以下方法，方法内容较多，只摘取重点代码
+
+```c++
+void VM_G1CollectForAllocation::doit() {
+    // 根据上文的collect()方法，这里是true
+    if (_should_initiate_conc_mark) {
+        // 如果发现已经处于并发标记执行循环中了，就不执行了
+        bool res = g1h->g1_policy()->force_initial_mark_if_outside_cycle(_gc_cause);
+        if (!res) {
+            return;
+        }
+    }
+    // 在该方法内会尝试 STW，如果执行成功则执行并发标记的初始标记阶段
+    _pause_succeeded = g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
+}
+```
+
 
 ## 附录
 
