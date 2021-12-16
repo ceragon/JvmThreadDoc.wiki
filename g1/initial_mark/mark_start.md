@@ -5,13 +5,9 @@
 简要概述就是，在老年代分配一个对象后，若老年代的空间占用超过了阈值就会满足触发并发标记的必要条件.
 
 ```c++
-bool G1Policy::about_to_start_mixed_phase() const {
-    // 条件1：[G1 Main Marker] 这个线程当前不处于 Idle 状态，附录中提供了全部的三个状态
-    // 条件2：当前处在下一次GC会执行MixGC之前的阶段
-    // 满足任意条件返回 true
-    return _g1h->concurrent_mark()->cm_thread()->during_cycle() || collector_state()->in_young_gc_before_mixed();
-}
+
 bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_size) {
+    // 此方法的解释在下面
     if (about_to_start_mixed_phase()) {
         // 不满足执行条件
         return false;
@@ -37,9 +33,21 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
 
     return result;
 }
+
+bool G1Policy::about_to_start_mixed_phase() const {
+    // 条件1：[G1 Main Marker] 这个线程当前不处于 Idle 状态，附录中提供了全部的三个状态
+    // 条件2：当前处在下一次GC会执行MixGC之前的阶段
+    // 满足任意条件返回 true
+    return _g1h->concurrent_mark()->cm_thread()->during_cycle() || collector_state()->in_young_gc_before_mixed();
+}
 ```
 
-## 大对象执行流程
+## 触发启动条件的类别
+分为两类 
+1. 在GC造成的 STW 期间，如果满足了并发标记的启动条件，在STW结束之前会启动标记，并完成初始标记阶段
+2. 在大对象分配的过程中如果满足了并发标记的启动条件，会异步启动标记
+
+## 大对象触发标记流程
 
 由于大对象会直接在老年代分配，所以也会触发 need_to_start_conc_mark() 的判定，满足条件之后异步尝试启动并发标记。
 
@@ -49,16 +57,17 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
 
 ```c++
 static bool is_humongous(size_t word_size) {
-    // 判断是否是一个大对象
+    // 判断是否是一个大对象，通过下面的构造函数，可以看到_humongous_object_threshold_in_words的赋值代码
     return word_size > _humongous_object_threshold_in_words;
 }
 G1CollectedHeap::G1CollectedHeap(G1CollectorPolicy* collector_policy){
-    // 大对象阈值的赋值
+    // 大对象阈值的赋值，需要注意的是这里的 HeapRegion::GrainWords 单位是 word，在64位下，1 word = 8字节
     _humongous_object_threshold_in_words = humongous_threshold_for(HeapRegion::GrainWords);
 }
 static size_t humongous_threshold_for(size_t region_size) {
-    // 阈值是 单个region大小的一半，region的值是 1024 * 1024 ~ 32 * 1024 *1024 之间
-    // 这里的单位是字，如果是64位jvm，则实际字节数就是 region_size * 8
+    // 结合上面的传参，可知这里 region_size 的单位是 word
+    // region空间是 1Mb ~ 32 Mb 之间，64位下换算成word 是 131072 word ~ 4194304 word
+    // 阈值是 region_size 的一半
     return (region_size / 2);
 }
 ```
@@ -119,6 +128,10 @@ void VM_G1CollectForAllocation::doit() {
     _pause_succeeded = g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
 }
 ```
+
+## STW 中在老年代申请空间后触发流程
+
+## Full GC 结束后强制触发
 
 ## 附录
 
