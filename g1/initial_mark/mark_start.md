@@ -2,7 +2,7 @@
 
 ## 启动条件
 
-简要概述就是，在老年代分配一个对象后，若老年代的空间占用超过了阈值就会满足触发并发标记的必要条件
+简要概述就是，在老年代分配一个对象后，若老年代的空间占用超过了阈值就会满足触发并发标记的必要条件.
 
 ```c++
 bool G1Policy::about_to_start_mixed_phase() const {
@@ -16,7 +16,7 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
         // 不满足执行条件
         return false;
     }
-    // 触发并发标记的阈值
+    // 触发并发标记的阈值，在G1UseAdaptiveIHOP == false的情况下，该值是当前已分配region空间的45%
     // 在 G1UseAdaptiveIHOP == false 的情况下, 默认是 InitiatingHeapOccupancyPercent = 45 这个值
     // 在 G1UseAdaptiveIHOP == true 的情况下(默认是true), 会通过预测算法计算出一个值
     size_t marking_initiating_used_threshold = _ihop_control->get_conc_mark_start_threshold();
