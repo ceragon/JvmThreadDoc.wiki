@@ -41,10 +41,11 @@ bool G1Policy::need_to_start_conc_mark(const char* source, size_t alloc_word_siz
 
 ## 大对象执行流程
 
-- 由于大对象会直接在老年代分配，所以也会触发 need_to_start_conc_mark() 的判定，满足条件之后异步启动并发标记。
-- 下面看下大对象的定义是什么
+由于大对象会直接在老年代分配，所以也会触发 need_to_start_conc_mark() 的判定，满足条件之后异步尝试启动并发标记。
 
 ### 大对象的定义
+
+大对象的阈值是单个region大小的一半，举例来说64位下region最小值是8Mb，所以超过4Mb就是大对象
 
 ```c++
 static bool is_humongous(size_t word_size) {
@@ -102,7 +103,7 @@ void G1CollectedHeap::collect(GCCause::Cause cause) {
 }
 ```
 
-3. 对于这行代码 VMThread::execute(),可以参考 [VM Thread](g1-VM_Thread)。调用之后会在异步在VM Thread中执行以下方法，方法内容较多，只摘取重点代码
+3. 对于这行代码 VMThread::execute(),可以参考 [VM Thread](g1-VM_Thread)。调用之后会异步在VM Thread中执行以下方法，方法内容较多，只摘取重点代码
 
 ```c++
 void VM_G1CollectForAllocation::doit() {
@@ -118,7 +119,6 @@ void VM_G1CollectForAllocation::doit() {
     _pause_succeeded = g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
 }
 ```
-
 
 ## 附录
 
