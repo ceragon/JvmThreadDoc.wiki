@@ -42,12 +42,16 @@ bool G1Policy::about_to_start_mixed_phase() const {
 }
 ```
 
-## 触发启动条件的类别
-分为两类 
-1. 在GC造成的 STW 期间，如果满足了并发标记的启动条件，在STW结束之前会启动标记，并完成初始标记阶段
-2. 在大对象分配的过程中如果满足了并发标记的启动条件，会异步启动标记
+## 触发启动条件
+### 直接启动
 
-## 大对象触发标记流程
+在 GC 启动后，如果满足了并发标记的启动条件，在 STW 结束之前会启动标记循环，并完成初始标记阶段
+
+### 间接启动
+
+在用户线程尝试创建大对象的时候，如果满足了并发标记的启动条件，会直接调用 GC，间接启动标记循环
+
+## 大对象触发标记流程 (间接启动)
 
 由于大对象会直接在老年代分配，所以也会触发 need_to_start_conc_mark() 的判定，满足条件之后异步尝试启动并发标记。
 
@@ -67,7 +71,7 @@ G1CollectedHeap::G1CollectedHeap(G1CollectorPolicy* collector_policy){
 static size_t humongous_threshold_for(size_t region_size) {
     // 结合上面的传参，可知这里 region_size 的单位是 word
     // region空间是 1Mb ~ 32 Mb 之间，64位下换算成word 是 131072 word ~ 4194304 word
-    // 阈值是 region_size 的一半
+    // 阈值是 region_size 的一半，也就是 
     return (region_size / 2);
 }
 ```
@@ -80,8 +84,7 @@ static size_t humongous_threshold_for(size_t region_size) {
 HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
     // 省略代码
     if (g1_policy()->need_to_start_conc_mark("concurrent humongous allocation", word_size)) {
-        // 如果满足条件就会执行“收集”方法
-        // 这里调用的collect，但结合上下文可知，只是为了在安全点中触发初始标记
+        // 如果满足条件就会执行 GC 方法
         collect(GCCause::_g1_humongous_allocation);
     }
     // 省略代码
@@ -91,14 +94,7 @@ HeapWord* G1CollectedHeap::attempt_allocation_humongous(size_t word_size) {
 2. 可以看到满足并发标记条件之后，会直接调用收集逻辑
 
 ```c++
-bool G1CollectedHeap::should_do_concurrent_full_gc(GCCause::Cause cause) {
-    // 只要是 大对象分配，就会返回true
-    switch (cause) {
-        case GCCause::_gc_locker:               return GCLockerInvokesConcurrent;
-        case GCCause::_g1_humongous_allocation: return true;
-        default:                                return is_user_requested_concurrent_full_gc(cause);
-    }
-}
+
 void G1CollectedHeap::collect(GCCause::Cause cause) {
     if (should_do_concurrent_full_gc(cause)) {
         // 查看 should_do_concurrent_full_gc 方法的内容，结合上下文可知这里一定会进来
@@ -110,9 +106,18 @@ void G1CollectedHeap::collect(GCCause::Cause cause) {
         VMThread::execute(&op);
     }
 }
+
+bool G1CollectedHeap::should_do_concurrent_full_gc(GCCause::Cause cause) {
+    // 只要是 大对象分配，就会返回true
+    switch (cause) {
+        case GCCause::_gc_locker:               return GCLockerInvokesConcurrent;
+        case GCCause::_g1_humongous_allocation: return true;
+        default:                                return is_user_requested_concurrent_full_gc(cause);
+    }
+}
 ```
 
-3. 对于这行代码 VMThread::execute(),可以参考 [VM Thread](g1-VM_Thread)。调用之后会异步在VM Thread中执行以下方法，方法内容较多，只摘取重点代码
+3. 对于这行代码 VMThread::execute(),可以参考 [VM Thread](g1-VM_Thread)。调用之后会异步在VM Thread中执行以下方法，且执行前会先 STW。 **方法内容较多，只摘取重点代码**
 
 ```c++
 void VM_G1CollectForAllocation::doit() {
@@ -126,12 +131,57 @@ void VM_G1CollectForAllocation::doit() {
     }
     // 在该方法内会尝试 STW，如果执行成功则执行并发标记的初始标记阶段
     _pause_succeeded = g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
+    // 如果在上面的方法里调用过 set_in_initial_mark_gc(true)，这里就是 true
+    if (collector_state()->in_initial_mark_gc()) {
+        // 启动标记循环中的初始标记阶段
+        concurrent_mark()->pre_initial_mark();
+    }
 }
 ```
 
-## STW 中在老年代申请空间后触发流程
+4. do_collection_pause_at_safepoint 方法内容如下，其中涉及到了 [G1ConcurrentMarkThread](g1-G1_Conc)
+```c++
+bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
+    // _cm_thread 是 G1ConcurrentMarkThread 类的对象，只要 g1 的并发标记线程不终止就能进入 if 
+    if (!_cm_thread->should_terminate()) {
+        // 决定一下是否执行标记循环的初始标记
+        g1_policy()->decide_on_conc_mark_initiation();
+    }
+}
+```
 
-## Full GC 结束后强制触发
+5. decide_on_conc_mark_initiation 方法内容如下
+```c++
+void G1Policy::decide_on_conc_mark_initiation() {
+    // initiate_conc_mark_if_possible() 对应的赋值为 true 的方法是 force_initial_mark_if_outside_cycle()，
+    // 该方法在步骤 3 中被调用过了，所以这里一定是 true
+    if (collector_state()->initiate_conc_mark_if_possible()) {
+        // 这两个条件在启动条件那里都介绍过了，这里的意思就是只要本次 GC 只是 youngGC，且下一次 GC 不是 Mixed GC 就是 true
+        if (!about_to_start_mixed_phase() && collector_state()->in_young_only_phase()) {
+            initiate_conc_mark();
+        }
+    }
+}
+void G1Policy::initiate_conc_mark() {
+    // 标记本次需要执行初始标记
+    collector_state()->set_in_initial_mark_gc(true);
+    collector_state()->set_initiate_conc_mark_if_possible(false);
+}
+```
+
+6. 然后再回看**步骤3**中的方法，可以看到只要上面的 decide_on_conc_mark_initiation() 方法成功调用 initiate_conc_mark() 方法，则初始标记一定会执行
+```c++
+void VM_G1CollectForAllocation::doit() {
+    _pause_succeeded = g1h->do_collection_pause_at_safepoint(_target_pause_time_ms);
+    if (collector_state()->in_initial_mark_gc()) {
+        // 启动标记循环中的初始标记阶段
+        concurrent_mark()->pre_initial_mark();
+    }
+}
+```
+
+## GC 触发标记流程 (直接触发)
+
 
 ## 附录
 
