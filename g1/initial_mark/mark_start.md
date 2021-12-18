@@ -49,7 +49,8 @@ bool G1Policy::about_to_start_mixed_phase() const {
 
 ### 间接启动
 
-在用户线程尝试创建大对象的时候，如果满足了并发标记的启动条件，会直接调用 GC，间接启动标记循环
+- 在用户线程尝试创建大对象的时候，如果满足了并发标记的启动条件，会直接调用 GC，间接启动标记循环
+- 在每次 GC 结束时，也会进行启动条件检查，如果满足则会在下次 GC 时触发标记循环
 
 ## 大对象触发标记流程 (间接启动)
 
@@ -182,6 +183,48 @@ void VM_G1CollectForAllocation::doit() {
 
 ## GC 触发标记流程 (直接触发)
 
+触发 GC 的方式不在本篇中介绍，这里只展示 GC 触发后的情形，且限于篇幅只介绍其中一种流程。
+
+### 触发方法
+
+```c++
+HeapWord* G1CollectedHeap::attempt_allocation_at_safepoint(size_t word_size, bool expect_null_mutator_alloc_region) {
+    if (g1_policy()->need_to_start_conc_mark("STW humongous allocation")) {
+        collector_state()->set_initiate_conc_mark_if_possible(true);
+    }
+}
+```
+
+### 流程分析
+
+1. 首先查看再什么情况下会调用上面的 maybe_start_marking() 方法
+```c++
+void G1Policy::record_collection_pause_end(double pause_time_ms, size_t cards_scanned, size_t heap_used_bytes_before_gc) {
+    bool this_pause_included_initial_mark = false;
+    // 获取一下是否已经被标记为启动标记循环了
+    // 这个in_initial_mark_gc() 方法对应的是 set_in_initial_mark_gc(true)
+    // set_in_initial_mark_gc() 这个方法在大对象流程分析的第5步遇到过
+    this_pause_included_initial_mark = collector_state()->in_initial_mark_gc();
+    if (this_pause_included_initial_mark) {
+        // 省略    
+    } else {
+        // 尝试设置启动标记循环的标志
+        maybe_start_marking();
+    }
+}
+```
+2. 上面的方法会在收集暂停快结束的调用，具体位置如下：
+```c++
+bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
+    // 在此步骤调用上面的方法
+    g1_policy()->record_collection_pause_end(pause_time_ms, total_cards_scanned, heap_used_bytes_before_gc);
+    // ————————这行代码在大对象分配流程的第4步出现过————————
+    if (!_cm_thread->should_terminate()) {
+        g1_policy()->decide_on_conc_mark_initiation();
+    }
+    // ——————————————————————————————————————————————
+}
+```
 
 ## 附录
 
