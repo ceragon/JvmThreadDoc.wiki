@@ -76,8 +76,6 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
     1. Young Gc、Mix GC、的 GC 方法. [GC Pause 触发流程](g1-mark-GC_Pause.md)
     2. Meta Space 的 GC 方法. [元空间 GC 触发流程](g1-mark-Meta_Space_GC.md)
     
-
-
 ##  dd
 
 
