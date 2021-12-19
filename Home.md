@@ -41,3 +41,7 @@
 |Sweeper thread|1|compileBroker.cpp:921||
 |Common-Cleaner|1|CleanerFactory.java:48||
 |VM Periodic Task Thread|1|thread.cpp:1515||
+
+# G1 GC 相关
+
+[G1 GC 启动并发标记的解析](g1-mark-Conc_Mark)
