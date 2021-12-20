@@ -160,10 +160,11 @@ HeapRegion* G1CMRootRegions::claim_next() {
 }
 ```
 
-4. 下面的方法用到了并行任务线程池 [G1 Conc](g1-G1_Conc)，主要目的是将扫描所有 survivor region 的任务分到多个线程中执行。
+4. 下面的方法用到了并行任务线程池 [G1 Conc](g1-G1_Conc)，主要目的是将扫描所有 survivor region 的任务分到多个线程中并行执行。
 
 ```c++
 class G1ConcurrentMark : public CHeapObj<mtGC> {
+    // 对应的是 G1 Conc 这个线程组
     WorkGang* _concurrent_workers;
 };
 void G1ConcurrentMark::scan_root_regions() {
@@ -171,8 +172,21 @@ void G1ConcurrentMark::scan_root_regions() {
     if (root_regions()->scan_in_progress()) {
         // 构造扫描的 task
         G1CMRootRegionScanTask task(this);
-        // 启动并行任务，直到所有的任务执行结束
+        // 在 G1 Conc 线程组启动并行任务，直到所有的任务执行结束后才返回
         _concurrent_workers->run_task(&task, _num_concurrent_workers);
+        // 会等待所有的并行任务处理完毕，然后执行下面的方法
+        root_regions()->scan_finished();
+    }
+}
+```
+
+5. 下面的方法会调用上面的根扫描方法，而且这是在 [G1 Main Marker](g1-G1_Main_Marker) 线程的主循环中执行。
+
+```c++
+void G1ConcurrentMarkThread::run_service() {
+    while (!should_terminate()) {
+        G1ConcPhase p(G1ConcurrentPhase::SCAN_ROOT_REGIONS, this);
+        _cm->scan_root_regions();
     }
 }
 ```
