@@ -323,9 +323,10 @@ void VM_G1CollectForAllocation::doit() {
 ```c++
 
 class VM_G1CollectForAllocation {
-   bool _should_initiate_conc_mark;
-   GCCause::Cause _gc_cause;                // the putative cause for this gc op
-}
+    public:
+      bool _should_initiate_conc_mark;
+      GCCause::Cause _gc_cause;                // the putative cause for this gc op
+};
 VM_G1CollectForAllocation::VM_G1CollectForAllocation(size_t         word_size,
          uint           gc_count_before,
          GCCause::Cause gc_cause,

@@ -124,20 +124,57 @@ void G1ConcurrentMark::scan_root_region(HeapRegion* hr, uint worker_id) {
 }
 ```
 
-3. 下面的方法会遍历下一个 region，并执行上面的扫描单个 region 的方法
+> 关于 oop_iterate_size() 的深入解读暂时没有，因为调用链太过复杂
+
+3. 下面的方法会遍历下一个 survivor region，并执行上面的扫描单个 region 的方法
 
 ```c++
 class G1CMRootRegionScanTask : public AbstractGangTask {
     void work(uint worker_id) {
+        // 取到所有的 region 集合
         G1CMRootRegions* root_regions = _cm->root_regions();
+        // 竞争地获取下一个 region，详细解读在下面
         HeapRegion* hr = root_regions->claim_next();
         while (hr != NULL) {
+            // 调用上面的扫描方法
             _cm->scan_root_region(hr, worker_id);
+            // 再竞争地获取下一个未扫描 region 
             hr = root_regions->claim_next();
         }
     }
 };
 
+```
+
+```c++
+HeapRegion* G1CMRootRegions::claim_next() {
+    // 取到所有年轻代 survivor region 的列表 
+    const GrowableArray<HeapRegion*>* survivor_regions = _survivors->regions();
+    // 用通过自旋的方式将 _claimed_survivor_index +1，并返回索引
+    int claimed_index = Atomic::add(1, &_claimed_survivor_index) - 1;
+    if (claimed_index < survivor_regions->length()) {
+        // 索引有效，并返回这个 region 的首地址
+        return survivor_regions->at(claimed_index);
+    }
+    return NULL;
+}
+```
+
+4. 下面的方法用到了并行任务线程池 [G1 Conc](g1-G1_Conc)，主要目的是将扫描所有 survivor region 的任务分到多个线程中执行。
+
+```c++
+class G1ConcurrentMark : public CHeapObj<mtGC> {
+    WorkGang* _concurrent_workers;
+};
+void G1ConcurrentMark::scan_root_regions() {
+    // 只要 survivor region 个数不为 0，这里就是真
+    if (root_regions()->scan_in_progress()) {
+        // 构造扫描的 task
+        G1CMRootRegionScanTask task(this);
+        // 启动并行任务，直到所有的任务执行结束
+        _concurrent_workers->run_task(&task, _num_concurrent_workers);
+    }
+}
 ```
 
 ### 跟扫描-非堆空间
