@@ -323,6 +323,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
       gc_epilogue(false);
     }
     log_gc_footer(os::elapsedTime() - pause_start_sec);
+    print_heap_after_gc();
 }
 ```
 
@@ -339,7 +340,6 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
     // [GC pause (G1 Evacuation Pause) (young)
     log_gc_header();
 
-    TraceCollectorStats tcs(g1mm()->incremental_collection_counters());
     TraceMemoryManagerStats tms(false /* fullGC */, gc_cause(),
                                 yc_type() == Mixed /* allMemoryPoolsAffected */);
     // 默认为 false，所以此处为真
