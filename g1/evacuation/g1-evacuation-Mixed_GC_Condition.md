@@ -2,15 +2,20 @@
 
 ## 条件
 
+以下代码是 Mixed GC 触发的唯一条件,大致可以描述为:当回收集合内的垃圾对象占总 heap 空间的比值超过 G1HeapWastePercent 的时候会返回真
+
 ```c++
 bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* false_action_str) const {
     // 已选择的集合是否为空
     if (cset_chooser()->is_empty()) {
         return false;
     }
+    // 统计出的可回收的对象的总字节数 (cset 内的可回收对象)
     size_t reclaimable_bytes = cset_chooser()->remaining_reclaimable_bytes();
+    // 这个值表示碎片率, 碎片率 = 可回收字节数 / 已激活 region 区域的容量总和
     double reclaimable_percent = reclaimable_bytes_percent(reclaimable_bytes);
     double threshold = (double) G1HeapWastePercent;
+    // threshold 默认值是 5, 碎片率小于 5% 则不需要进入 Mixed GC
     if (reclaimable_percent <= threshold) {
         return false;
     }
@@ -20,9 +25,11 @@ bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* 
 
 ## cset 集合
 
+上面的方法涉及到了 cset 集合,这是一个待回收的 region 集合.下面就来看下这个集合的增加和减少流程把.
+
 ### 添加 region
 
-1. 添加
+1. 下面方法是添加新的 region 到 cset 中. 其实添加 region 还有另外一个多线程的方法,但我只想探究 Mixed GC 的触发条件,所以那个方法暂不考虑
 
 ```c++
 class CollectionSetChooser: public CHeapObj<mtGC> {
@@ -31,13 +38,16 @@ class CollectionSetChooser: public CHeapObj<mtGC> {
     size_t _remaining_reclaimable_bytes;
 };
 void CollectionSetChooser::add_region(HeapRegion* hr) {
+    // 放入集合中
     _regions.append(hr);
+    // 集合扩充
     _end++;
+    // 统计所有 region 的可回收字节数
     _remaining_reclaimable_bytes += hr->reclaimable_bytes();
 }
 ```
 
-2. 继续
+2. 继续追中调用 `add_region`的位置,下面方法没啥好说的
 
 ```c++
 class CSetChooserParUpdater : public StackObj {
@@ -47,13 +57,14 @@ class CSetChooserParUpdater : public StackObj {
 };
 ```
 
-3. 继续
+3. 继续查看上面方法的调用,在此处出现了分支条件,相关解读详见附录
 
 ```c++
 class ParKnownGarbageHRClosure: public HeapRegionClosure {
     bool do_heap_region(HeapRegion* r) {
-        // 解读在附录的 should_add() 中。 当前不是能正处于被分配的状态中。
+        // 解读在附录的 should_add() 中。&& 当前不是能正处于被分配的状态中。
         if (_cset_updater.should_add(r) && !_g1h->is_old_gc_alloc_region(r)) {
+            // 如果满足条件,则添加 region 到 cset 中
           _cset_updater.add_region(r);
         } else if (r->is_old()) {
           r->rem_set()->clear(true /* only_cardset */);
@@ -63,18 +74,20 @@ class ParKnownGarbageHRClosure: public HeapRegionClosure {
 };
 ```
 
-4. 继续
+4. 由于上面的 `do_heap_region` 方法在一个闭包中,在 jdk 源码中遇到闭包,通常需要看闭包的实例化位置.下面方法对该闭包进行了实例化
 
 ```c++
 class ParKnownGarbageTask: public AbstractGangTask {
     void work(uint worker_id) {
+        // 闭包实例化
         ParKnownGarbageHRClosure par_known_garbage_cl(_hrSorted, _chunk_size);
+        // 以下方法可以不用深入了解,可以理解为就是遍历一部分 region,并调用上面的 do_heap_region 方法
         _g1h->heap_region_par_iterate_from_worker_offset(&par_known_garbage_cl, &_hrclaimer, worker_id);
     }
 };
 ```
 
-5. 继续
+5. 上面的方法其其实是一个并行线程池的 Task,该线程池内的线程都会看到这个 Task,调用 work 方法.而下面的方法就是发布一个并行任务
 
 ```c++
 void CollectionSetChooser::rebuild(WorkGang* workers, uint n_regions) {
@@ -82,24 +95,29 @@ void CollectionSetChooser::rebuild(WorkGang* workers, uint n_regions) {
   uint n_workers = workers->active_workers();
   // 计算每个工人处理多少个 region
   uint chunk_size = calculate_parallel_work_chunk_size(n_workers, n_regions);
+  // Task 实例化
   ParKnownGarbageTask par_known_garbage_task(this, chunk_size, n_workers);
+  // 开始并行任务
   workers->run_task(&par_known_garbage_task);
+  // 此时 cset 就填充完毕了, 那么对 cset 进行排序.详细解读详见附录
   sort_regions();
 }
 ```
 
-6. 继续
+6. 继续查看 rebuild 方法的调用, 可以看到组装完 cset 后,就执行了 Mixed GC 的触发检查
 
 ```c++
 void G1Policy::record_concurrent_mark_cleanup_end() {
     // num_regions() 取到的是当前 heap 已使用的总 region 个数
     cset_chooser()->rebuild(_g1h->workers(), _g1h->num_regions());
+    // 这个就是本文开头提到的 Mixed GC 的触发条件方法
     bool mixed_gc_pending = next_gc_should_be_mixed("request mixed gcs", "request young-only gcs");
+    // 设置下一次 GC 是不是 Mixed GC
     collector_state()->set_in_young_gc_before_mixed(mixed_gc_pending);
 }
 ```
 
-7. 继续
+7. 我还想查看一下上面方法的根源是哪里,所以又继续追查了一下.发现是被并发标记的最后一个阶段 cleanup 方法调用的
 
 ```c++
 void G1ConcurrentMark::cleanup() {
@@ -107,7 +125,7 @@ void G1ConcurrentMark::cleanup() {
 }
 ```
 
-8. 继续
+8. 那 cleanup 是在哪里执行的呢,书上说是 STW 下运行,咱们接着往后看
 
 ```c++
 class CMCleanup : public VoidClosure {
@@ -117,13 +135,16 @@ class CMCleanup : public VoidClosure {
 };
 ```
 
-9. 继续
+9. 可以看到上面的方法是一个闭包的子类,所以应该看闭包的实例化位置.下面的方法 run_service ,它是 [G1 Main Marker](g1-G1_Main_Marker) 线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的
 
 ```c++
 void G1ConcurrentMarkThread::run_service() {
     while (!should_terminate()) {
+        // 清理的闭包实例化
         CMCleanup cl_cl(_cm);
+        // 实例化一个 VM Thread 线程的操作实例,最终会在 VM Thread 线程中执行,并且是在 STW 后执行上面的 do_void 方法
         VM_CGC_Operation op(&cl_cl, "Pause Cleanup");
+        // 在 VM Thread 中执行操作
         VMThread::execute(&op);    
     }
 }
@@ -151,6 +172,8 @@ static size_t mixed_gc_live_threshold_bytes() {
     return HeapRegion::GrainBytes * (size_t) G1MixedGCLiveThresholdPercent / 100;
 }
 ```
+
+##### sort_regions()
 
 ### 删除 region
 
@@ -185,6 +208,7 @@ void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
             }
             // 剩余待回收的空间大小
             size_t reclaimable_bytes = cset_chooser()->remaining_reclaimable_bytes();
+            // 碎片率
             double reclaimable_percent = _policy->reclaimable_bytes_percent(reclaimable_bytes);
             double threshold = (double) G1HeapWastePercent;
             if (reclaimable_percent <= threshold) {
