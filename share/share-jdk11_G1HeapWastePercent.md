@@ -39,8 +39,6 @@ G1 contains 3 phases, `concurrent marking`, `Only Young GC`, and `Mixed GC`. The
 3. 如果 `collection set` 的 reclaimable_percent 超过 G1HeapWastePercent%，那么接下来会触发 Mixed GC。
 4. Mixed GC 会选择全部的 young regions 和 old_region_length个 old regions 进行回收。
    1. 如果 Mixed GC 执行结束时，reclaimable_percent依然超过 G1HeapWastePercent%，那么接下来还会再次执行 Mixed GC，反之会退出 Mixed GC
-   2. Mixed GC 最大执行次数是 `G1MixedGCCountTarget` 次
-
 
 
 1. At the end of `Only Young GC`, it will be judged whether it is necessary to start `concurrent marking`
@@ -93,8 +91,8 @@ Let me explain several parameters and concepts mentioned below:
 ## G1MixedGCCountTarget
 
 1. 在 openjdk11 中的默认值是 8，G1MixedGCCountTarget
-2. 表示一旦触发 Mixed GC 之后，最多执行 8 次 Mixed GC。
-3. 我在 `old_region_length` 中阐述了为什么这里表示的是最大 Mixed GC 次数
+2. 表示一旦触发 Mixed GC 之后，大部分情况下最多执行 8 次 Mixed GC。
+3. 我在 `old_region_length` 中阐述了为什么大部分时候不会超过 8次。 
 
 1. The default value in openjdk11 is 8, [G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1_globals.hpp#L246)
 2. Indicates that once Mixed GC is triggered, Mixed GC can be executed at most 8 times.
@@ -135,15 +133,14 @@ Let me explain several parameters and concepts mentioned below:
 - `old_region_length` 的值介于 `min_old_cset_length` 和 `max_old_cset_length`
 - `Mixed GC Count` = `collection set` / `old_region_length`
 
-| Heap region num| collection set | min_old_cset_length | max_old_cset_length       | old_region_length | Mixed GC Count     |
-|----------------|----------------|---------------------|---------------------------|-------------------|--------------------|
-| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 16 (min)          | 8 (128 / 16)       |
-| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 2 (128 / 103 + 1)  |
-| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 64  (min)         | 8 (512 / 64)       |
-| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 5 (512 / 103 + 1)  |
-| 1024            | 1024           | 128 (1024/8)       | 103 (1024 * 10 / 100 + 1) | 103  (max)        | 5 (1024 / 103 + 1) |
+| Heap region num| collection set | min_old_cset_length | max_old_cset_length       | old_region_length(min) | Mixed GC Count(min) | old_region_length(max) | Mixed GC Count(max) |
+|----------------|----------------|---------------------|---------------------------|------------------------|---------------------|------------------------|---------------------|
+| 1024            | 128            | 16 (128/8)          | 103 (1024 * 10 / 100 + 1) | 16                     | 8 (128 / 16)        | 103                    | 2 (128 / 103 + 1)   |
+| 1024            | 512            | 64 (512/8)          | 103 (1024 * 10 / 100 + 1) | 64                     | 8 (512 / 64)        | 103                    | 5 (512 / 103 + 1)   |
+| 1024            | 824            | 103 (824/8)         | 103 (1024 * 10 / 100 + 1) | 103                    | 8 (824 / 103)       | 103                    | 8 (824 / 103)       |
+| 1024            | 1024           | 128 (1024/8)        | 103 (1024 * 10 / 100 + 1) | 103                    | 10 (1024 / 103 + 1) | 103                    | 10 (1024 / 103 + 1) |
 
-因此我认为 `G1MixedGCCountTarget` 表示的是 Mixed GC 次数的最大值
+可以看到，当 `collection set` 的值小于 824 的时候，最大 Mixed GC 次数都是 8. 但是 `collection set` 的值超过 824 的时候，次数就会超过 8 且最大值为 10. 但是考虑 G1 在大部分场景中都会预留一部分 region 给 young generation，因此我解释是在绝大部分情况下不会超过 `G1MixedGCCountTarget`
 
 
 Suppose G1MixedGCCountTarget = 8, G1OldCSetRegionThresholdPercent = 10. I gave old_region_length min and max under different parameters, and the theoretical value of Mixed GC Count.
