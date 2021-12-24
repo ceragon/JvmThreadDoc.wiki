@@ -135,7 +135,8 @@ class CMCleanup : public VoidClosure {
 };
 ```
 
-9. 可以看到上面的方法是一个闭包的子类,所以应该看闭包的实例化位置.下面的方法 run_service ,它是 [G1 Main Marker](g1-G1_Main_Marker) 线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的
+9. 可以看到上面的方法是一个闭包的子类,所以应该看闭包的实例化位置.下面的方法 run_service ,它是 [G1 Main Marker](g1-G1_Main_Marker)
+   线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的
 
 ```c++
 void G1ConcurrentMarkThread::run_service() {
@@ -174,6 +175,54 @@ static size_t mixed_gc_live_threshold_bytes() {
 ```
 
 ##### sort_regions()
+
+1. 以下是 cset 的排序方法，和 java 中的 sort 很类似，需要关注 order_regions 这个方法的内容
+
+```c++
+void CollectionSetChooser::sort_regions() {
+  _regions.sort(order_regions);
+}
+```
+
+2. 下面的方法就是排序的规则
+
+```c++
+static int order_regions(HeapRegion** hr1p, HeapRegion** hr2p) {
+  return order_regions(*hr1p, *hr2p);
+}
+
+static int order_regions(HeapRegion* hr1, HeapRegion* hr2) {
+    // 获取 region 的回收价值，价值高的排前面
+  double gc_eff1 = hr1->gc_efficiency();
+  double gc_eff2 = hr2->gc_efficiency();
+  if (gc_eff1 > gc_eff2) {
+    return -1;
+  } if (gc_eff1 < gc_eff2) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+```
+
+3. 接着看下 gc_efficiency() 这个方法，由于这个方法用到了 _gc_efficiency 变量，所以直接看这个变量的赋值过程。可以看到可回收空间越多，转移花费的时间越少，则这个 region 的回收价值就越高.
+
+```c++
+
+double HeapRegion::gc_efficiency() {
+   // 就是返回一个变量，下面的方法是赋值
+   return _gc_efficiency;
+}
+
+void HeapRegion::calc_gc_efficiency() {
+  G1CollectedHeap* g1h = G1CollectedHeap::heap();
+  G1Policy* g1p = g1h->g1_policy();
+  // 根据历史经验，计算出这个 region 预计的转移时间
+  double region_elapsed_time_ms = g1p->predict_region_elapsed_time_ms(this, false /* for_young_gc */);
+  // reclaimable_bytes() 是在获取这个 region 内的可回收字节数
+  _gc_efficiency = (double) reclaimable_bytes() / region_elapsed_time_ms;
+}
+```
 
 ### 删除 region
 

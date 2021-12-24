@@ -48,7 +48,6 @@ G1 contains 3 phases, `concurrent marking`, `Only Young GC`, and `Mixed GC`. The
 3. If `reclaimable_percent` of `collection set` exceeds `G1HeapWastePercent` %, then `Mixed GC` will be triggered later.
 4. `Mixed GC` will select all young regions and `old_region_length` of old regions are reclaimed.
    1. At the end of Mixed GC execution, if `reclaimable_percent` still exceeds `G1HeapWastePercent`%, then `Mixed GC` will be executed again later.
-   2. The maximum number of executions of `Mixed GC` is `G1MixedGCCountTarget` times
 
 下面解释一下提到的几个参数和概念:
 
@@ -94,8 +93,7 @@ Let me explain several parameters and concepts mentioned below:
 2. 表示一旦触发 Mixed GC 之后，期望执行 8 次 Mixed GC。
 
 1. The default value in openjdk11 is 8, [G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1_globals.hpp#L246)
-2. Indicates that once Mixed GC is triggered, Mixed GC can be executed at most 8 times.
-3. I explained in `old_region_length` why this is the maximum number of Mixed GC
+2. Indicates that once Mixed GC is triggered, Expect to execute 8 Mixed GC.
 
 ## G1OldCSetRegionThresholdPercent
 
@@ -182,7 +180,6 @@ G1 contains 3 phases, `concurrent marking`, `Only Young GC`, and `Mixed GC`. The
 3. If `reclaimable_percent` of `collection set` exceeds `G1HeapWastePercent` %, then `Mixed GC` will be triggered later.
 4. `Mixed GC` will select all young regions and `old_region_length` of old regions are reclaimed.
    1. At the end of Mixed GC execution, if `reclaimable_percent` still exceeds `G1HeapWastePercent`%, then `Mixed GC` will be executed again later.
-   2. The maximum number of executions of `Mixed GC` is `G1MixedGCCountTarget` times
 
 ---
 
@@ -212,8 +209,7 @@ Let me explain several parameters and concepts mentioned below:
 ### G1MixedGCCountTarget
 
 1. The default value in openjdk11 is 8, [G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1_globals.hpp#L246)
-2. Indicates that once Mixed GC is triggered, Mixed GC can be executed at most 8 times.
-3. I explained in `old_region_length` why this is the maximum number of Mixed GC
+2. Indicates that once Mixed GC is triggered, Expect to execute 8 Mixed GC.
 
 ### G1OldCSetRegionThresholdPercent
 
@@ -228,24 +224,3 @@ Let me explain several parameters and concepts mentioned below:
 3. `min_old_cset_length` = [`the size of collection set / G1MixedGCCountTarget`](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1Policy.cpp#L1105).
 4. `max_old_cset_length` = [`the number of allocated regions in heap * G1OldCSetRegionThresholdPercent / 100`](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1Policy.cpp#L1126)
 5. Because G1 will strictly control each `GC Pause Time`, so the final old_region_length is constrained by the gc pause time. But Mixed GC will put as many regions in `collecion set` as possible into `old_region_length`, until the total time it takes to reclaim these regions is close to the estimated `GC Pause Time`.
-
-#### Example
-
-Suppose G1MixedGCCountTarget = 8, G1OldCSetRegionThresholdPercent = 10. I gave old_region_length min and max under different parameters, and the theoretical value of Mixed GC Count.
-
-> The actual Mixed GC Count will be smaller than the value given in the table, because when reclaimable_percent is less than G1HeapWastePercent, Mixed GC will exit
-
-- `min_old_cset_length` = `collection set` / `G1MixedGCCountTarget`
-- `max_old_cset_length` = `Heap region num` * `G1OldCSetRegionThresholdPercent` / `100`
-- `old_region_length` is between `min_old_cset_length` and `max_old_cset_length`
-- `Mixed GC Count` = `collection set` / `old_region_length`
-
-| Heap region num| collection set | min_old_cset_length | max_old_cset_length       | old_region_length | Mixed GC Count     |
-|----------------|----------------|---------------------|---------------------------|-------------------|--------------------|
-| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 16 (min)          | 8 (128 / 16)       |
-| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 2 (128 / 103 + 1)  |
-| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 64  (min)         | 8 (512 / 64)       |
-| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 5 (512 / 103 + 1)  |
-| 1024            | 1024           | 128 (1024/8)       | 103 (1024 * 10 / 100 + 1) | 103  (max)        | 5 (1024 / 103 + 1) |
-
-So I think `G1MixedGCCountTarget` represents the maximum number of Mixed GC
