@@ -226,7 +226,7 @@ void HeapRegion::calc_gc_efficiency() {
 
 ### 删除 region
 
-1. 代码
+1. 下面的方法是从 cset 中删除 region 的唯一方法，
 
 ```c++
 HeapRegion* pop() {
