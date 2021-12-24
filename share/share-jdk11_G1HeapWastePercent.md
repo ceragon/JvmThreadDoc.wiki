@@ -36,9 +36,10 @@ G1 contains 3 phases, `concurrent marking`, `Only Young GC`, and `Mixed GC`. The
 2. 并发标记结束后，会计算出老年代每个 region 的 存活对象空间占用和垃圾对象的空间占用。
    1. 之后产生一个待回收的老年代 region 集合，只有存活对象大小占 region 总大小的比例超过 G1MixedGCLiveThresholdPercent 的老年代 region 才会进入该待回收集合。
    2. 之后对待回收的老年代 region 集合进行排序，_gc_efficiency 高的排前面。
-3. 如果 reclaimable_percent 超过 G1HeapWastePercent%，那么接下来会触发 Mixed GC。
+3. 如果 `collection set` 的 reclaimable_percent 超过 G1HeapWastePercent%，那么接下来会触发 Mixed GC。
 4. Mixed GC 会选择全部的 young regions 和 old_region_length个 old regions 进行回收。
    1. 如果 Mixed GC 执行结束时，reclaimable_percent依然超过 G1HeapWastePercent%，那么接下来还会再次执行 Mixed GC，反之会退出 Mixed GC
+   2. Mixed GC 最大执行次数是 `G1MixedGCCountTarget` 次
 
 
 
@@ -91,10 +92,11 @@ Let me explain several parameters and concepts mentioned below:
 ## G1MixedGCCountTarget
 
 1. 在 openjdk11 中的默认值是 8，G1MixedGCCountTarget
-2. 表示每次 Mixed GC 时，最小选择8个 Old Region 进行回收
+2. 表示一旦触发 Mixed GC 之后，最多执行 8 次 Mixed GC。
+3. 我在 `old_region_length` 中阐述了为什么这里表示的是最大 Mixed GC 次数
 
-1. The default value in openjdk11 is 8, [G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1_globals.hpp#L246)
-2. Indicates that each time `Mixed GC`, at least 8 Old Regions are selected for recycling
+4. The default value in openjdk11 is 8, [G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1_globals.hpp#L246)
+5. Indicates that each time `Mixed GC`, at least 8 Old Regions are selected for recycling
 
 ## G1OldCSetRegionThresholdPercent
 
@@ -109,10 +111,33 @@ Let me explain several parameters and concepts mentioned below:
 ## old_region_length
 
 1. 这个值表示本次 Mixed GC 选择 old_region_length 个 Old Region 进行回收
-2. 这个值的下限是 G1MixedGCCountTarget，上限是根据 G1OldCSetRegionThresholdPercent 计算出的最大值
+2. old_region_length 的下限是 [min_old_cset_length](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1CollectionSet.cpp#L416) ， 上限是 [max_old_cset_length](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1CollectionSet.cpp#L417)
+3. `min_old_cset_length` = [collection set size / G1MixedGCCountTarget](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1Policy.cpp#L1105) 
+4. `max_old_cset_length` = [已分配的 region 个数 * G1OldCSetRegionThresholdPercent / 100](https://github.com/AdoptOpenJDK/openjdk-jdk11u/blob/master/src/hotspot/share/gc/g1/g1Policy.cpp#L1126)
+5. 由于 G1 会严格控制每次 GC Pause 的时间，所以最终的 old_region_length 受暂停时间的约束。但 Mixed GC 会尽可能的放入更多的 old_region，直到回收这些 region 花费的总时间接近预计的 GC Pause Time。
 
-3. This value means that this `Mixed GC` selects `old_region_length` of Old Regions for recycling
-4. The lower limit of this value is `G1MixedGCCountTarget`, and the upper limit is the maximum value calculated based on `G1OldCSetRegionThresholdPercent`
+### 例子
+假设 G1MixedGCCountTarget = 8，G1OldCSetRegionThresholdPercent = 10。我给出了在不同参数下的 old_region_length min and max，以及理论上的 Mixed GC Count。
+
+> 实际的 Mixed GC Count 会比表格中给出的值要小，因为当 reclaimable_percent 小于 G1HeapWastePercent 时，会退出 Mixed GC
+
+- `min_old_cset_length` = `collection set` / `G1MixedGCCountTarget`
+- `max_old_cset_length` = `Heap region num` * `G1OldCSetRegionThresholdPercent` / `100`
+- `old_region_length` 的值介于 `min_old_cset_length` 和 `max_old_cset_length`
+- `Mixed GC Count` = `collection set` / `old_region_length`
+
+| Heap region num| collection set | min_old_cset_length | max_old_cset_length       | old_region_length | Mixed GC Count     |
+|----------------|----------------|---------------------|---------------------------|-------------------|--------------------|
+| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 16 (min)          | 8 (128 / 16)       |
+| 1024            | 128            | 16 (128/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 2 (128 / 103 + 1)  |
+| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 64  (min)         | 8 (512 / 64)       |
+| 1024            | 512            | 64 (512/8)         | 103 (1024 * 10 / 100 + 1) | 103 (max)         | 5 (512 / 103 + 1)  |
+| 1024            | 1024           | 128 (1024/8)       | 103 (1024 * 10 / 100 + 1) | 103  (max)        | 5 (1024 / 103 + 1) |
+
+因此我认为 `G1MixedGCCountTarget` 表示的是 Mixed GC 次数的最大值
+
+2. This value means that this `Mixed GC` selects `old_region_length` of Old Regions for recycling
+3. The lower limit of this value is `G1MixedGCCountTarget`, and the upper limit is the maximum value calculated based on `G1OldCSetRegionThresholdPercent`
 
 
 # 最终文章
