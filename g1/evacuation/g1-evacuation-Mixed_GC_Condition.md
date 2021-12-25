@@ -25,7 +25,7 @@ bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* 
 
 ## cset 集合
 
-上面的方法涉及到了 cset 集合,这是一个待回收的 region 集合.下面就来看下这个集合的增加和减少流程把.
+上面的方法涉及到了 cset 集合,这是一个待回收的 region 集合.下面就来看下这个集合的增加和减少流程吧.
 
 ### 添加 region
 
@@ -47,7 +47,7 @@ void CollectionSetChooser::add_region(HeapRegion* hr) {
 }
 ```
 
-2. 继续追中调用 `add_region`的位置,下面方法没啥好说的
+2. 继续追踪调用 `add_region`的位置,下面方法没啥好说的
 
 ```c++
 class CSetChooserParUpdater : public StackObj {
@@ -57,7 +57,7 @@ class CSetChooserParUpdater : public StackObj {
 };
 ```
 
-3. 继续查看上面方法的调用,在此处出现了分支条件,相关解读详见附录
+3. 继续查看上面方法的调用,在此处出现了分支条件,部分解读详见附录
 
 ```c++
 class ParKnownGarbageHRClosure: public HeapRegionClosure {
@@ -87,7 +87,7 @@ class ParKnownGarbageTask: public AbstractGangTask {
 };
 ```
 
-5. 上面的方法其其实是一个并行线程池的 Task,该线程池内的线程都会看到这个 Task,调用 work 方法.而下面的方法就是发布一个并行任务
+5. 上面的方法其其实是一个并行线程池的 Task,该线程池内的线程都会看到这个 Task并调用 work 方法.而下面的方法就是发布一个并行任务
 
 ```c++
 void CollectionSetChooser::rebuild(WorkGang* workers, uint n_regions) {
@@ -104,7 +104,7 @@ void CollectionSetChooser::rebuild(WorkGang* workers, uint n_regions) {
 }
 ```
 
-6. 继续查看 rebuild 方法的调用, 可以看到组装完 cset 后,就执行了 Mixed GC 的触发检查
+6. 继续查看 rebuild 方法的调用, 可以看到组装完 cset 后,就执行了 Mixed GC 的触发检查.从下面的 `_g1h->workers()`,进行查询赋值确认该线程是 [GC Thread](g1-GC_Thread),所以上面的 Task 实际上是在 [GC Thread](g1-GC_Thread) 中执行的.
 
 ```c++
 void G1Policy::record_concurrent_mark_cleanup_end() {
@@ -135,8 +135,11 @@ class CMCleanup : public VoidClosure {
 };
 ```
 
-9. 可以看到上面的方法是一个闭包的子类,所以应该看闭包的实例化位置.下面的方法 run_service ,它是 [G1 Main Marker](g1-G1_Main_Marker)
-   线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的
+9. 可以看到上面的方法是一个闭包的内部方法,所以应该看闭包的实例化位置,下面的方法对闭包进行了实例化. 
+   - run_service 方法,它是 [G1 Main Marker](g1-G1_Main_Marker)
+      线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的.
+   - [VM Thread](g1-VM_Thread) 主要作用就是发起 STW 申请,并在 STW 到来的时候执行指定的任务.
+   - 调用过程就是 `G1 Main Marker` -> `VM Thread` -> `GC Thread`
 
 ```c++
 void G1ConcurrentMarkThread::run_service() {
@@ -232,23 +235,25 @@ void HeapRegion::calc_gc_efficiency() {
 HeapRegion* pop() {
     HeapRegion* hr = regions_at(_front);
     regions_at_put(_front, NULL);
+    // 从总的可回收空间中减去被移除的 region 所占的空间
     _remaining_reclaimable_bytes -= hr->reclaimable_bytes();
+    // 首索引自增
     _front += 1;
     return hr;
 }
 ```
 
-2. 继续
+2. 下面方法是删除 region 的唯一方法,会在 Mixed GC 主逻辑中执行.总的 STW 时间是限定好的,之前回收 Young Region 已经花费掉一部分时间了,参数 `time_remaining_ms` 是留给 Old Region 回收的时间.
 
 ```c++
 void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
         // 必须处于 mixed gc 中
     if (collector_state()->in_mixed_phase()) {
-        // 当前激活 region 总数的 8% 为下限
+        // 当前 cset 元素个数的 8% 为下限
         const uint min_old_cset_length = _policy->calc_min_old_cset_length();
-        // 当前激活 region 总数的 10% 为上限
+        // 当前 heap 内已激活 region 总数的 10% 为上限
         const uint max_old_cset_length = _policy->calc_max_old_cset_length();
-        // 从集合中获取一个 region
+        // 从 cset 中获取一个 region(实际上是从排好序的 list 中获取第一个 region)
         HeapRegion* hr = cset_chooser()->peek();
         while (hr != NULL) {
             // 每一次 mix gc 时，纳入到回收范围的老年代 region 有个数量上限
@@ -257,28 +262,34 @@ void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
             }
             // 剩余待回收的空间大小
             size_t reclaimable_bytes = cset_chooser()->remaining_reclaimable_bytes();
-            // 碎片率
+            // 可回收率
             double reclaimable_percent = _policy->reclaimable_bytes_percent(reclaimable_bytes);
+            // 可回收率的阈值
             double threshold = (double) G1HeapWastePercent;
             if (reclaimable_percent <= threshold) {
+                // 低于阈值就不用继续添加 region 了
                 break;
             }
+            // 根据历史经验预测一下这个 region 回收需要花费的时间
             double predicted_time_ms = predict_region_elapsed_time_ms(hr);
+            // 只要年轻代的空间是自适应的,这里就是 true
             if (check_time_remaining) {
+                // 剩余的暂停时间是否足够回收这个 region
                 if (predicted_time_ms > time_remaining_ms) {
+                    // 但是只要本次回收的 region 不够最小数量,也需要继续循环
                     if (old_region_length() >= min_old_cset_length) {
                         break;
                     }
                 }
             } else {
+                // 本次回收的 region 是否满足最小数量的要求
                 if (old_region_length() >= min_old_cset_length) {
                     break;
                 }
             }
+            // 满足了放入回收列表的要求,所以从 cset 中移除
             cset_chooser()->pop();
-            _g1h->old_set_remove(hr);
-            add_old_region(hr);
-
+            // 再从 cset 获取下一个 region
             hr = cset_chooser()->peek();
         }
     }
