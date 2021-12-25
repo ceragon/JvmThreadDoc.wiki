@@ -12,10 +12,10 @@ bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* 
     }
     // 统计出的可回收的对象的总字节数 (cset 内的可回收对象)
     size_t reclaimable_bytes = cset_chooser()->remaining_reclaimable_bytes();
-    // 这个值表示碎片率, 碎片率 = 可回收字节数 / 已激活 region 区域的容量总和
+    // 这个值表示可回收率, 可回收率 = 可回收字节数 / 已激活 region 区域的容量总和
     double reclaimable_percent = reclaimable_bytes_percent(reclaimable_bytes);
     double threshold = (double) G1HeapWastePercent;
-    // threshold 默认值是 5, 碎片率小于 5% 则不需要进入 Mixed GC
+    // threshold 默认值是 5, 可回收率小于 5% 则不需要进入 Mixed GC
     if (reclaimable_percent <= threshold) {
         return false;
     }
@@ -104,7 +104,8 @@ void CollectionSetChooser::rebuild(WorkGang* workers, uint n_regions) {
 }
 ```
 
-6. 继续查看 rebuild 方法的调用, 可以看到组装完 cset 后,就执行了 Mixed GC 的触发检查.从下面的 `_g1h->workers()`,进行查询赋值确认该线程是 [GC Thread](g1-GC_Thread),所以上面的 Task 实际上是在 [GC Thread](g1-GC_Thread) 中执行的.
+6. 继续查看 rebuild 方法的调用, 可以看到组装完 cset 后,就执行了 Mixed GC 的触发检查.从下面的 `_g1h->workers()`,进行查询赋值确认该线程是 [GC Thread](g1-GC_Thread)
+   ,所以上面的 Task 实际上是在 [GC Thread](g1-GC_Thread) 中执行的.
 
 ```c++
 void G1Policy::record_concurrent_mark_cleanup_end() {
@@ -135,11 +136,11 @@ class CMCleanup : public VoidClosure {
 };
 ```
 
-9. 可以看到上面的方法是一个闭包的内部方法,所以应该看闭包的实例化位置,下面的方法对闭包进行了实例化. 
-   - run_service 方法,它是 [G1 Main Marker](g1-G1_Main_Marker)
+9. 可以看到上面的方法是一个闭包的内部方法,所以应该看闭包的实例化位置,下面的方法对闭包进行了实例化.
+    - run_service 方法,它是 [G1 Main Marker](g1-G1_Main_Marker)
       线程的主循环.所以可以理解为上面的过程都是被这个线程所触发的.
-   - [VM Thread](g1-VM_Thread) 主要作用就是发起 STW 申请,并在 STW 到来的时候执行指定的任务.
-   - 调用过程就是 `G1 Main Marker` -> `VM Thread` -> `GC Thread`
+    - [VM Thread](g1-VM_Thread) 主要作用就是发起 STW 申请,并在 STW 到来的时候执行指定的任务.
+    - 调用过程就是 `G1 Main Marker` -> `VM Thread` -> `GC Thread`
 
 ```c++
 void G1ConcurrentMarkThread::run_service() {
@@ -213,17 +214,17 @@ static int order_regions(HeapRegion* hr1, HeapRegion* hr2) {
 ```c++
 
 double HeapRegion::gc_efficiency() {
-   // 就是返回一个变量，下面的方法是赋值
-   return _gc_efficiency;
+// 就是返回一个变量，下面的方法是赋值
+return _gc_efficiency;
 }
 
 void HeapRegion::calc_gc_efficiency() {
-  G1CollectedHeap* g1h = G1CollectedHeap::heap();
-  G1Policy* g1p = g1h->g1_policy();
-  // 根据历史经验，计算出这个 region 预计的转移时间
-  double region_elapsed_time_ms = g1p->predict_region_elapsed_time_ms(this, false /* for_young_gc */);
-  // reclaimable_bytes() 是在获取这个 region 内的可回收字节数
-  _gc_efficiency = (double) reclaimable_bytes() / region_elapsed_time_ms;
+G1CollectedHeap* g1h = G1CollectedHeap::heap();
+G1Policy* g1p = g1h->g1_policy();
+// 根据历史经验，计算出这个 region 预计的转移时间
+double region_elapsed_time_ms = g1p->predict_region_elapsed_time_ms(this, false /* for_young_gc */);
+// reclaimable_bytes() 是在获取这个 region 内的可回收字节数
+_gc_efficiency = (double) reclaimable_bytes() / region_elapsed_time_ms;
 }
 ```
 
@@ -243,7 +244,8 @@ HeapRegion* pop() {
 }
 ```
 
-2. 下面方法是删除 region 的唯一方法,会在 Mixed GC 主逻辑中执行.总的 STW 时间是限定好的,之前回收 Young Region 已经花费掉一部分时间了,参数 `time_remaining_ms` 是留给 Old Region 回收的时间.
+2. 下面方法是删除 region 的唯一方法,会在 Mixed GC 主逻辑中执行.总的 STW 时间是限定好的,之前回收 Young Region 已经花费掉一部分时间了,参数 `time_remaining_ms` 是留给 Old
+   Region 回收的时间.
 
 ```c++
 void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
@@ -300,8 +302,16 @@ void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
 
 ##### reclaimable_bytes_percent()
 
+回收率的算法是: cset 内可回收的空间除以 heap 已激活 reigon 的总空间
+
 ```c++
 double G1Policy::reclaimable_bytes_percent(size_t reclaimable_bytes) const {
     return percent_of(reclaimable_bytes, _g1h->capacity());
 }
 ```
+
+## 结论
+
+1. 标记结束时,如果可回收空间率超过 5% 就会触发 Mixed GC
+2. 每次 Mixed GC 选择全部的 young region 和 部分 old region 进行回收
+3. 当可回收空间率低于 5% 时，Mixed GC 停止
