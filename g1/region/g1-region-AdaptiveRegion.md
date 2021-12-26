@@ -36,9 +36,12 @@ G1Policy::YoungTargetLengths G1Policy::young_list_target_lengths(size_t rs_lengt
   // survivor 区的当前 region 长度
   const uint base_min_length = _g1h->survivor_regions_count();
   // —————————————————————————— 相关解读在下面 ————————————————————————————————————————
+  // 这里返回的是期望的最小年轻代的 region 个数
   uint desired_min_length = calculate_young_list_desired_min_length(base_min_length);
   // ——————————————————————————————————————————————————————————————————————————————
+  // 当前实际的年轻代最小 region 个数
   uint absolute_min_length = base_min_length + MAX2(_g1h->eden_regions_count(), (uint)1);
+  // 以最大的为准
   desired_min_length = MAX2(desired_min_length, absolute_min_length);
   uint desired_max_length = calculate_young_list_desired_max_length();
   uint young_list_target_length = 0;
