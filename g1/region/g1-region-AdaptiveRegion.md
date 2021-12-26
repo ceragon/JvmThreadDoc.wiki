@@ -82,10 +82,16 @@ uint G1Policy::calculate_young_list_desired_min_length(uint base_min_length) con
   if (adaptive_young_list_length()) {
   // ————————————————————————————————
       // 如果年轻代大小是是自适应的
+    // ——————— 如果 eden 区 region 的分配速率队列长度大于3 ———————————
     if (_analytics->num_alloc_rate_ms() > 3) {
+    // ——————————————————————————————————————————————————————————
+      // 记录当前时间
       double now_sec = os::elapsedTime();
+      // —————————————————————————————————————————————————————————————
       double when_ms = _mmu_tracker->when_max_gc_sec(now_sec) * 1000.0;
+      // —————————————————————————————————————————————————————————————
       double alloc_rate_ms = _analytics->predict_alloc_rate_ms();
+      // 这里我认为是在计算 eden 区的大小，这取决于最大暂停时间，以及预测的 eden 区的分配速率
       desired_min_length = (uint) ceil(alloc_rate_ms * when_ms);
     }
   }
@@ -96,6 +102,52 @@ uint G1Policy::calculate_young_list_desired_min_length(uint base_min_length) con
 
 #### adaptive_young_list_length()
 
-相关解读可以查看 [adaptive_young_list_length](g1-region-Adaptive_young_list_length)
+相关解读可以查看 [adaptive_young_list_length](g1-region-Adaptive_young_list_length)，结论如下:
 
-#### num_alloc_rate_ms() 
+- 在不设任何参数的情况下这个方法的返回值是 true
+- 年轻代的最小值是已分配 region 的 5%
+- 年轻代的最大值是已分配 region 的 60%
+
+#### num_alloc_rate_ms()
+
+相关解读可以查看 [num_alloc_rate_ms](g1-region-Num_alloc_rate_ms)，相关结论如下:
+
+- 这里面涉及到一个队列，队列里的每个元素都是年轻代里 eden 区 region 的分配速率
+- 这个方法的返回值是队列的大小，且队列的最大值是 10
+
+#### when_max_gc_sec()
+
+```c++
+inline double when_max_gc_sec(double current_time) {
+    return when_sec(current_time, max_gc_time());
+}
+```
+
+```c++
+double G1MMUTrackerQueue::when_sec(double current_time, double pause_time) {
+  // if the pause is over the maximum, just assume that it's the maximum
+  double adjusted_pause_time =
+    (pause_time > max_gc_time()) ? max_gc_time() : pause_time;
+  double earliest_end = current_time + adjusted_pause_time;
+  double limit = earliest_end - _time_slice;
+  double gc_time = calculate_gc_time(earliest_end);
+  double diff = gc_time + adjusted_pause_time - max_gc_time();
+  if (is_double_leq_0(diff))
+    return 0.0;
+
+  int index = _tail_index;
+  while ( 1 ) {
+    G1MMUTrackerQueueElem *elem = &_array[index];
+    if (elem->end_time() > limit) {
+      if (elem->start_time() > limit)
+        diff -= elem->duration();
+      else
+        diff -= elem->end_time() - limit;
+      if (is_double_leq_0(diff))
+        return  elem->end_time() + diff + _time_slice - adjusted_pause_time - current_time;
+    }
+    index = trim_index(index+1);
+    guarantee(index != trim_index(_head_index + 1), "should not go past head");
+  }
+}
+```
