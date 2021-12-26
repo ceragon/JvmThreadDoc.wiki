@@ -35,7 +35,9 @@ G1Policy::YoungTargetLengths G1Policy::young_list_target_lengths(size_t rs_lengt
   YoungTargetLengths result;
   // survivor 区的当前 region 长度
   const uint base_min_length = _g1h->survivor_regions_count();
+  // —————————————————————————— 相关解读在下面 ————————————————————————————————————————
   uint desired_min_length = calculate_young_list_desired_min_length(base_min_length);
+  // ——————————————————————————————————————————————————————————————————————————————
   uint absolute_min_length = base_min_length + MAX2(_g1h->eden_regions_count(), (uint)1);
   desired_min_length = MAX2(desired_min_length, absolute_min_length);
   uint desired_max_length = calculate_young_list_desired_max_length();
@@ -74,8 +76,12 @@ G1Policy::YoungTargetLengths G1Policy::young_list_target_lengths(size_t rs_lengt
 
 ```c++
 uint G1Policy::calculate_young_list_desired_min_length(uint base_min_length) const {
+    // 参数 base_min_length 是当前 survivor 区的个数
   uint desired_min_length = 0;
+  // ————————— 相关解读如下 ———————————
   if (adaptive_young_list_length()) {
+  // ————————————————————————————————
+      // 如果年轻代大小是是自适应的
     if (_analytics->num_alloc_rate_ms() > 3) {
       double now_sec = os::elapsedTime();
       double when_ms = _mmu_tracker->when_max_gc_sec(now_sec) * 1000.0;
@@ -89,3 +95,7 @@ uint G1Policy::calculate_young_list_desired_min_length(uint base_min_length) con
 ```
 
 #### adaptive_young_list_length()
+
+相关解读可以查看 [adaptive_young_list_length](g1-region-Adaptive_young_list_length)
+
+#### num_alloc_rate_ms() 
