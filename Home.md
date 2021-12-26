@@ -45,3 +45,4 @@
 # G1 GC 相关
 
 - [G1 GC 启动并发标记的解析](g1-mark-Conc_Mark)
+- [G1 Mixed GC 启动条件解析](g1-evacuation-Mixed_GC_Condition)
