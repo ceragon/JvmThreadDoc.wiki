@@ -3,7 +3,7 @@
 ## 问题
 
 原始问题：[g1 gc 'Other' take a long time](https://stackoverflow.com/questions/69839072/g1-gc-other-take-a-long-time)
-，为了防止链接实现，内容记录如下
+，为了防止链接失效，内容记录如下
 
 ### 文字
 
@@ -85,10 +85,12 @@ Heap after GC invocations=2670 (full 0):
 
 ```c++
 void G1GCPhaseTimes::print(double pause_time_sec) {
+    // 计算出 other 的耗时
     double misc_time_ms = pause_time_sec * MILLIUNITS - accounted_time_ms();
     print_stats(1, "Other", misc_time_ms);
 }
 double G1GCPhaseTimes::accounted_time_ms() {
+    // 除 other 之外的时间占用统计
     double misc_time_ms = _root_region_scan_wait_time_ms;
     misc_time_ms += _cur_collection_par_time_ms;
     misc_time_ms += _cur_collection_code_root_fixup_time_ms;
@@ -128,12 +130,14 @@ double G1GCPhaseTimes::accounted_time_ms() {
 
 ## do_collection_pause_at_safepoint 解析
 
-1. 如果想定位 Other 中包含哪些步骤，首先需要知道 pause_time_sec 的赋值
+1. 如果想定位 Other 中包含哪些步骤，首先需要知道 print 方法中 pause_time_sec 的赋值
 
 ```c++
 bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
     double pause_start_sec = os::elapsedTime();
     // 省略中间代码
+    // 下面代码中， os::elapsedTime() - pause_start_sec 就是 pause_time_sec 
+    // 也就是本次 GC 的总暂停时间
     log_gc_footer(os::elapsedTime() - pause_start_sec);
 }
 ```
@@ -283,6 +287,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
         _allocator->init_mutator_alloc_region();
         {
             // 判断本次是否需要扩展空间
+            // 不需要扩充，因为已经扩充到最大了
           size_t expand_bytes = g1_policy()->expansion_amount();
           if (expand_bytes > 0) {
             size_t bytes_before = capacity();
@@ -327,7 +332,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
 }
 ```
 
-3. 过滤掉一些代码，过滤条件如下。将剩余代码进行分块罗列，且以下代码的耗时大概在 142.5 ms (144.8 - 2.3 = 142.5) 附近
+3. 过滤掉一些代码，过滤条件如下。将剩余代码进行分块罗列，且以下代码的耗时大概在 142.5 ms (144.8 - 2.3 = 142.5) 左右
    1. GC 日志中明确记录了时间的代码
    2. 纯赋值的代码
    3. 在当前不会被执行到的代码
@@ -340,8 +345,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
     // [GC pause (G1 Evacuation Pause) (young)
     log_gc_header();
 
-    TraceMemoryManagerStats tms(false /* fullGC */, gc_cause(),
-                                yc_type() == Mixed /* allMemoryPoolsAffected */);
+    TraceMemoryManagerStats tms(false /* fullGC */, gc_cause(), yc_type() == Mixed /* allMemoryPoolsAffected */);
     // 默认为 false，所以此处为真
     if (!G1StressConcRegionFreeing) {
         // 有可能会和 G1 Main Marker 抢占一个 lock
@@ -368,16 +372,6 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
         clear_cset_fast_test();
         
         _young_list->reset_auxilary_lists();
-        
-        {
-            // 判断本次是否需要扩展空间
-          size_t expand_bytes = g1_policy()->expansion_amount();
-          if (expand_bytes > 0) {
-            size_t bytes_before = capacity();
-            if (!expand(expand_bytes)) {
-            }
-          }
-        }
         
         double sample_end_time_sec = os::elapsedTime();
         double pause_time_ms = (sample_end_time_sec - sample_start_time_sec) * MILLIUNITS;
