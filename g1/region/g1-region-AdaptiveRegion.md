@@ -128,11 +128,15 @@ inline double when_max_gc_sec(double current_time) {
 
 ```c++
 double G1MMUTrackerQueue::when_sec(double current_time, double pause_time) {
-  // if the pause is over the maximum, just assume that it's the maximum
-  double adjusted_pause_time =
-    (pause_time > max_gc_time()) ? max_gc_time() : pause_time;
+    // 先说下两个参数，分别是当前的时间(单位s)和参数 MaxGCPauseMillis 的秒值(根据上面的方法 max_gc_time() 得知)
+    // 根据上文，这里的 adjusted_pause_time 就是 max_gc_time()
+  double adjusted_pause_time = (pause_time > max_gc_time()) ? max_gc_time() : pause_time;
+  // 可以理解为如果立即开始暂停，最早什么时候结束
   double earliest_end = current_time + adjusted_pause_time;
+  // _time_slice 是参数 GCPauseIntervalMillis 的秒值，默认值是 201ms == 0.201s
+  // 根据 GCPauseIntervalMillis(暂停间隔) 算出来应该什么时候开始执行，limit 就是开始执行的时间
   double limit = earliest_end - _time_slice;
+  
   double gc_time = calculate_gc_time(earliest_end);
   double diff = gc_time + adjusted_pause_time - max_gc_time();
   if (is_double_leq_0(diff))
@@ -152,5 +156,24 @@ double G1MMUTrackerQueue::when_sec(double current_time, double pause_time) {
     index = trim_index(index+1);
     guarantee(index != trim_index(_head_index + 1), "should not go past head");
   }
+}
+```
+
+```c++
+double G1MMUTrackerQueue::calculate_gc_time(double current_time) {
+  double gc_time = 0.0;
+  // _time_slice = GCPauseIntervalMillis/1000， 
+  double limit = current_time - _time_slice;
+  for (int i = 0; i < _no_entries; ++i) {
+    int index = trim_index(_tail_index + i);
+    G1MMUTrackerQueueElem *elem = &_array[index];
+    if (elem->end_time() > limit) {
+      if (elem->start_time() > limit)
+        gc_time += elem->duration();
+      else
+        gc_time += elem->end_time() - limit;
+    }
+  }
+  return gc_time;
 }
 ```
