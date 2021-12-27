@@ -2,7 +2,7 @@
 
 ## 条件
 
-以下代码是 Mixed GC 触发的唯一条件,大致可以描述为:当回收集合内的垃圾对象占总 heap 空间的比值超过 G1HeapWastePercent 的时候会返回真
+以下方法是 Mixed GC 是否触发的唯一判断方法,大致可以描述为:当回收集合内的垃圾对象占总 heap 空间的比值超过 G1HeapWastePercent 的时候会返回真
 
 ```c++
 bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* false_action_str) const {
@@ -25,11 +25,11 @@ bool G1Policy::next_gc_should_be_mixed(const char* true_action_str, const char* 
 
 ## cset 集合
 
-上面的方法涉及到了 cset 集合,这是一个待回收的 region 集合.下面就来看下这个集合的增加和减少流程吧.
+上面的方法涉及到了 cset 集合,这是一个待回收的老年代 region 集合.下面就来看下这个集合的增加和减少流程吧.
 
 ### 添加 region
 
-1. 下面方法是添加新的 region 到 cset 中. 其实添加 region 还有另外一个多线程的方法,但我只想探究 Mixed GC 的触发条件,所以那个方法暂不考虑
+1. 下面方法是添加老年代 region 到 cset 中. 其实添加 region 还有另外一个多线程的方法,但我只想探究 Mixed GC 的触发条件,所以那个方法暂不考虑
 
 ```c++
 class CollectionSetChooser: public CHeapObj<mtGC> {
