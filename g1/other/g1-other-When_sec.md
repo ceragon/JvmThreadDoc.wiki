@@ -4,7 +4,7 @@ G1 关于暂停时间有一个原则，假设一个单位时间 X，在任意 X 
 
 ## 相关代码
 
-<details open>
+<details>
 <summary> 代码解析 </summary>
 
 ```c++
@@ -37,10 +37,10 @@ double G1MMUTrackerQueue::when_sec(double current_time, double pause_time) {
     // elem 表示某一次的暂停
     // 下面的代码表示这次暂停时间是否在考察时间范围内
     if (elem->end_time() > limit) {
-        // 先理解一下 diff 的含义,它是超出的暂停时间.
-        // 也就是说现在就开始执行暂停的话，暂停时间间隔内的总暂停时间会超标.
-        // 那直接延迟 diff 秒就暂停行不行呢？
-        // 答案是
+        // 先理解一下 diff 的含义,它是超出最大暂停时间的偏移量.
+        // 也就是说现在就开始执行暂停的话，单位时间内的总暂停时间会超标.
+        // 那直接延迟 diff 秒就开始暂停行不行呢？
+        // 答案是不行，理由是
       if (elem->start_time() > limit)
         diff -= elem->duration();
       else
@@ -56,23 +56,50 @@ double G1MMUTrackerQueue::when_sec(double current_time, double pause_time) {
       }
           
     }
+    // 根据下面的对于 _array 的解析，它是从 head 入队，tail 出队，
+    // 所以用 tail + 1 的方式可以一直遍历到 head
     index = trim_index(index+1);
-    guarantee(index != trim_index(_head_index + 1), "should not go past head");
   }
 }
 ```
 
 </details>
 
+## 时序图
+
+gantt         
+       dateFormat  YYYY-MM-DD   
+       title 使用mermaid语言定制甘特图
+
+       section 任务1
+       已完成的任务           :done,    des1, 2014-01-06,2014-01-08
+       正在进行的任务               :active,  des2, 2014-01-09, 3d
+       待完成任务1               :         des3, after des2, 5d
+       待完成任务2              :         des4, after des3, 5d
+
+       section 关键任务
+       已完成的关键任务 :crit, done, 2014-01-06,24h
+       已完成的关键任务2         :crit, done, after des1, 2d
+       正在进行的关键任务             :crit, active, 3d
+       待完成的关键任务        :crit, 5d
+       待完成任务           :2d
+       待完成任务2                      :1d
+
+       section 文档编写
+       描述甘特图语法               :active, a1, after des1, 3d
+       完成甘特图实例1      :after a1  , 20h
+       完成甘特图实例2    :doc1, after a1  , 48h
+
+
 ## 相关方法或成员变量解析
 
 ### max_gc_time() 与 _time_slice
 
+- max_gc_time() 是最大暂停秒数
+- _time_slice 是暂停时间的间隔（也可以视为单位时间片）
+
 <details>
 <summary>解析</summary>
-
-- max_gc_time() 是最大暂停秒数
-- _time_slice 
 
 #### max_gc_time() 方法
 
