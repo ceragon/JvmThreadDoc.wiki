@@ -3,6 +3,8 @@
 ## Only Young GC 的调用代码
 
 1. 调用的方式为构造 VM_G1CollectForAllocation 类，且 gc_cause 一般为 _g1_inc_collection_pause
+<details>
+<summary>123</summary>
 
 ```c++
 class VM_G1CollectForAllocation: public VM_CollectForAllocation {
@@ -14,6 +16,8 @@ class VM_G1CollectForAllocation: public VM_CollectForAllocation {
                             double         target_pause_time_ms);
 };
 ```
+
+</details>
 
 2. 反查使用 _g1_inc_collection_pause 的使用，得到如下代码
 
