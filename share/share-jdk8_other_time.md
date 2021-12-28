@@ -157,7 +157,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
                                 yc_type() == Mixed /* allMemoryPoolsAffected */);
     // 默认为 false，所以此处为真
     if (!G1StressConcRegionFreeing) {
-        // 有可能会和 G1 Main Marker 抢占一个 lock
+        // _secondary_free_list 为空，所以不会执行
       append_secondary_free_list_if_not_empty_with_lock();
     }
     { 
@@ -206,6 +206,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
         // 名称 Choose CSet 的赋值代码
         g1_policy()->finalize_cset(target_pause_time_ms, evacuation_info);
         // endregion
+        // 由于 Humongous Register 只花费了 0.1ms，所以只要 humongous region 不多，这里应该也不会太耗时
         g1_rem_set()->cleanupHRRS();
         // region ---------- _cur_fast_reclaim_humongous_register_time_ms = 0.1 --------
         // 名称 Humongous Register 
@@ -346,23 +347,20 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
     log_gc_header();
 
     TraceMemoryManagerStats tms(false /* fullGC */, gc_cause(), yc_type() == Mixed /* allMemoryPoolsAffected */);
-    // 默认为 false，所以此处为真
-    if (!G1StressConcRegionFreeing) {
-        // 有可能会和 G1 Main Marker 抢占一个 lock
-      append_secondary_free_list_if_not_empty_with_lock();
-    }
+  
     { 
       gc_prologue(false);
       
       {
+          // ——————————————————————————————————————
         _allocator->release_mutator_alloc_region();
+          // ——————————————————————————————————————
         _hr_printer.start_gc(false /* full */, (size_t) total_collections());
         double sample_start_time_sec = os::elapsedTime();
         g1_policy()->record_collection_pause_start(sample_start_time_sec, *_gc_tracer_stw);
-        
-        g1_rem_set()->cleanupHRRS();
-        
+        // 申请一个数组的空间，且数组大小是 682，讲道理不会太耗时
         setup_surviving_young_words();
+        // 初始化可分配的 region
         _allocator->init_gc_alloc_regions(evacuation_info);
         
         // 保留该方法，因为有一部分未纳入统计
