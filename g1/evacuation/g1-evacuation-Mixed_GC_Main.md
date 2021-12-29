@@ -18,6 +18,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
 
 - 预测年轻代转移耗时
 - 选择老年代的转移集合
+- 大对象 region 进入回收集合
 - 根扫描
 - 执行年轻代的转移
 - 执行老年代的转移
@@ -28,9 +29,7 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
 - 统计执行年轻代 region 转移到预计耗时
 
 <details>
-<summary>解析</summary>
-
-### 相关代码 finalize_collection_set()
+<summary>相关代码</summary>
 
 1. 以下是预测年轻代转移耗时的相关位置
 
@@ -113,9 +112,7 @@ jint G1CollectedHeap::initialize() {
 ## 选择老年代的转移集合
 
 <details>
-<summary>解析</summary>
-
-### 相关代码 finalize_collection_set()
+<summary>相关代码</summary>
 
 1. 执行选择老年代转移集合的相关代码
 
@@ -236,3 +233,90 @@ uint G1Policy::calc_max_old_cset_length() const {
 </details>
 
 </details>
+
+## 大对象 region 进入回收集合
+
+```c++
+bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
+    // 代码行数 2929
+    register_humongous_regions_with_cset();
+}
+```
+
+```c++
+void G1CollectedHeap::register_humongous_regions_with_cset() {
+    if (!G1EagerReclaimHumongousObjects) {
+        return;
+    }
+    RegisterHumongousWithInCSetFastTestClosure cl;
+    heap_region_iterate(&cl);
+    _has_humongous_reclaim_candidates = cl.candidate_humongous() > 0;
+    cl.flush_rem_set_entries();
+}
+```
+
+### register_humongous_regions_with_cset() 相关信息
+
+#### RegisterHumongousWithInCSetFastTestClosure
+
+```c++
+class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
+    virtual bool do_heap_region(HeapRegion *r) {
+        // region 必须是大对象
+        if (!r->is_starts_humongous()) {
+            return false;
+        }
+        // 堆对象
+        G1CollectedHeap *g1h = G1CollectedHeap::heap();
+        bool is_candidate = humongous_region_is_candidate(g1h, r);
+        uint rindex = r->hrm_index();
+        g1h->set_humongous_reclaim_candidate(rindex, is_candidate);
+        if (is_candidate) {
+            _candidate_humongous++;
+            g1h->register_humongous_region_with_cset(rindex);
+            if (!r->rem_set()->is_empty()) {
+                G1CardTable *ct = g1h->card_table();
+                HeapRegionRemSetIterator hrrs(r->rem_set());
+                size_t card_index;
+                while (hrrs.has_next(card_index)) {
+                    jbyte *card_ptr = (jbyte *) ct->byte_for_index(card_index);
+                    if (g1h->is_in_closed_subset(ct->addr_for(card_ptr))) {
+                        if (*card_ptr != G1CardTable::dirty_card_val()) {
+                            *card_ptr = G1CardTable::dirty_card_val();
+                            _dcq.enqueue(card_ptr);
+                        }
+                    }
+                }
+                r->rem_set()->clear_locked(true /* only_cardset */);
+                r->rem_set()->set_state_complete();
+            }
+        }
+        _total_humongous++;
+        return false;
+    }
+};
+```
+
+### RegisterHumongousWithInCSetFastTestClosure 相关信息
+
+#### humongous_region_is_candidate() 方法
+
+```c++
+class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
+    bool humongous_region_is_candidate(G1CollectedHeap *g1h, HeapRegion *region) const {
+        // 大对象 region 里面只有一个对象，所以 region 的底部地址就是对象的首地址
+        oop obj = oop(region->bottom());
+        // 对象已经死亡就不管了
+        if (g1h->is_obj_dead(obj, region)) {
+            return false;
+        }
+        // remember set 是否已经更新完成，没有更新完成会返回 false
+        if (!region->rem_set()->is_complete()) {
+            return false;
+        }
+        // 对象是不是数组
+        return obj->is_typeArray() &&
+               g1h->is_potential_eager_reclaim_candidate(region);
+    }
+};
+```
