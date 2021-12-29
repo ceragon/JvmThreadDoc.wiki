@@ -1,6 +1,138 @@
+# Mixed GC 回收过程
+
+> GC 是 Garbage Collection 的简称，在 G1 中 GC 采用的是标记复制算法.
+
+> G1 GC 过程是把存活对象从一个 region 复制到另外一个 region，然后重置原 region，这个过程就像是在转移对象。
+
+> 所以下文涉及到 'GC 过程' 的中文表述时，我会写成年轻代转移和老年代转移，而不是回收，特此声明。
+
+## 相关方法
+
+```c++
+bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
+    // .........
+}
+```
+
+## 流程概述
+
+- 预测年轻代转移耗时
+- 选择老年代的转移集合
+- 根扫描
+- 执行年轻代的转移
+- 执行老年代的转移
+
+## 预测年轻代转移耗时
+
+- 统计未处理的 card table 预计耗时
+- 统计执行年轻代 region 转移到预计耗时
+
+<details>
+<summary>解析</summary>
+
+### 相关代码 finalize_collection_set()
+
+1. 以下是预测年轻代转移耗时的相关位置
+
+```c++
+void G1Policy::finalize_collection_set(
+                    double target_pause_time_ms, // 在此方法中 = MaxGCPauseMillis 
+                    G1SurvivorRegions* survivor // survivor region 的列表
+                                        ) {
+    // time_remaining_ms = target_pause_time_ms - 转移年轻代的预测耗时。所以该值是剩余可用的暂停时间，
+    double time_remaining_ms = _collection_set->finalize_young_part(target_pause_time_ms, survivor);
+}
+```
+
+2. 以下是主体逻辑
+
+```c++
+double G1CollectionSet::finalize_young_part(double target_pause_time_ms, G1SurvivorRegions* survivors) {
+    // TODO: 
+    finalize_incremental_building();
+    // 待处理的卡表数量
+    size_t pending_cards = _policy->pending_cards();
+    // 根据卡表的数量预测处理耗时
+    double base_time_ms = _policy->predict_base_elapsed_time_ms(pending_cards);
+    // 还剩多少可用时间
+    double time_remaining_ms = MAX2(target_pause_time_ms - base_time_ms, 0.0);
+    // survivor 区的 region 个数
+    uint survivor_region_length = survivors->length();
+    // eden 区的 region 个数
+    uint eden_region_length = _g1h->eden_regions_count();
+    // 给 G1CollectionSet 类的成员变量赋值
+    init_region_lengths(eden_region_length, survivor_region_length);
+    // 将全部新生代 region 的索引放入到 _heap_region_indices 数组中
+    verify_young_cset_indices();
+    // 将全部 survivor region 标记为 eden region，并初始化 (只设置size字段，不清除数据)
+    survivors->convert_to_eden();
+    // 这里的 _inc_bytes_used_before 是年轻代的总空间占用
+    // 记录一下 GC 前的年轻代空间占用
+    _bytes_used_before = _inc_bytes_used_before;
+    // _inc_predicted_elapsed_time_ms 是预测出来的转移年轻代 region 花费的时间
+    time_remaining_ms = MAX2(time_remaining_ms - _inc_predicted_elapsed_time_ms, 0.0);
+    // 记录一下 GC 前的年轻代 region 个数
+    set_recorded_rs_lengths(_inc_recorded_rs_lengths);
+    // 如果 young region 的转移执行完成之后，还剩余多少可用的时间
+    return time_remaining_ms;
+}
+```
+
+### finalize_collection_set() 涉及的信息
+
+#### _collection_set 的赋值
+
+<details>
+<summary>解析</summary>
+
+1. _collection_set 被下面的方法赋值
+
+```c++
+void G1Policy::init(G1CollectedHeap* g1h, G1CollectionSet* collection_set) {
+    _collection_set = collection_set;
+    // 初始化 _collection_set 
+    _collection_set->start_incremental_building();
+}
+```
+
+2. 在下面的方法中会调用上面的 `init()` 方法，且下面的方法会在 Jvm 启动阶段调用
+
+```c++
+class G1CollectedHeap : public CollectedHeap {
+    G1CollectionSet _collection_set;
+};
+jint G1CollectedHeap::initialize() {
+    g1_policy()->init(this, &_collection_set);
+}
+```
+
+</details>
+
+</details>
+
+## 选择老年代的转移集合
+
+<details>
+<summary>解析</summary>
+
+### 相关代码 finalize_collection_set()
+
+1. 执行选择老年代转移集合的相关代码
+
+```c++
+void G1Policy::finalize_collection_set(double target_pause_time_ms, G1SurvivorRegions* survivor) {
+    // 就是上面介绍过的预测年轻代转移到耗时
+    double time_remaining_ms = _collection_set->finalize_young_part(target_pause_time_ms, survivor);
+    // 选择老年代转移集合的主体方法
+    _collection_set->finalize_old_part(time_remaining_ms);
+}
+```
+
+2. 主体代码
+
 ```c++
 void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
-        // 必须处于 mixed gc 中
+    // 必须处于 mixed gc 中
     if (collector_state()->in_mixed_phase()) {
         // 当前 cset 元素个数的 8% 为下限
         const uint min_old_cset_length = _policy->calc_min_old_cset_length();
@@ -9,7 +141,7 @@ void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
         // 从 cset 中获取一个 region(实际上是从排好序的 list 中获取第一个 region)
         HeapRegion* hr = cset_chooser()->peek();
         while (hr != NULL) {
-            // 每一次 mix gc 时，纳入到回收范围的老年代 region 有个数量上限
+            // 每一次 mix gc 时，纳入到转移范围的老年代 region 有个数量上限
             if (old_region_length() >= max_old_cset_length) {
                 break;
             }
@@ -23,27 +155,84 @@ void G1CollectionSet::finalize_old_part(double time_remaining_ms) {
                 // 低于阈值就不用继续添加 region 了
                 break;
             }
-            // 根据历史经验预测一下这个 region 回收需要花费的时间
+            // 根据历史经验预测一下这个 region 转移需要花费的时间
             double predicted_time_ms = predict_region_elapsed_time_ms(hr);
             // 只要年轻代的空间是自适应的,这里就是 true
             if (check_time_remaining) {
-                // 预测
+                // 如果把当前的 region 加到转移集合中，会导致超出暂停时间，则为真
                 if (predicted_time_ms > time_remaining_ms) {
+                    // 如果当前到转移集合还未满足最小数量，则仍然会把这个超出暂停时间的 region 加到转移集合中
                     if (old_region_length() >= min_old_cset_length) {
                         break;
                     }
                 }
             } else {
+                // 检查转移集合的个数是否满足最小要求
                 if (old_region_length() >= min_old_cset_length) {
                     break;
                 }
             }
+            // 从 cset 中移除当前 region
             cset_chooser()->pop();
+            // 提前设置一下这个 region 需要在转移后删除
             _g1h->old_set_remove(hr);
+            // 填到转移集合中
             add_old_region(hr);
-
+            // 取出下一个 region
             hr = cset_chooser()->peek();
         }
     }
 }
 ```
+
+### finalize_old_part() 方法相关信息
+
+#### calc_min_old_cset_length() 方法
+
+<details>
+<summary>解析</summary>
+
+```c++
+uint G1Policy::calc_min_old_cset_length() const {
+    // cset 内的 region 个数
+    const size_t region_num = (size_t) cset_chooser()->length();
+    // 预期的 Mixed GC 执行次数，G1MixedGCCountTarget 默认值是 8
+    const size_t gc_num = (size_t) MAX2(G1MixedGCCountTarget, (uintx) 1);
+    // 每次 GC 需要处理几个 region
+    size_t result = region_num / gc_num;
+    if (result * gc_num < region_num) {
+        // 向上取整
+        result += 1;
+    }
+    return (uint) result;
+}
+```
+
+</details>
+
+#### calc_max_old_cset_length() 方法
+
+<details>
+<summary>解析</summary>
+
+```c++
+uint G1Policy::calc_max_old_cset_length() const {
+    // g1h 是 g1 的堆空间对象
+    const G1CollectedHeap *g1h = G1CollectedHeap::heap();
+    // 堆中已激活的 region 个数
+    const size_t region_num = g1h->num_regions();
+    // G1OldCSetRegionThresholdPercent 一个阈值，单位是百分比，默认是 10%
+    const size_t perc = (size_t) G1OldCSetRegionThresholdPercent;
+    // 计算堆内总的 region 个数的 10% 是多少。包括老年代和新生代 region
+    size_t result = region_num * perc / 100;
+    if (100 * result < region_num * perc) {
+        // 向上取整
+        result += 1;
+    }
+    return (uint) result;
+}
+```
+
+</details>
+
+</details>
