@@ -18,8 +18,10 @@ bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_
 
 - 预测年轻代转移耗时
 - 选择老年代的转移集合
-- 大对象 region 进入回收集合
+- 处理大对象 region
 - 根扫描
+- 处理转移专用的卡表
+- 处理记忆集合
 - 执行年轻代的转移
 - 执行老年代的转移
 
@@ -234,7 +236,10 @@ uint G1Policy::calc_max_old_cset_length() const {
 
 </details>
 
-## 大对象 region 进入回收集合
+## 处理大对象 region
+
+<details>
+<summary>相关代码</summary>
 
 ```c++
 bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
@@ -249,15 +254,18 @@ void G1CollectedHeap::register_humongous_regions_with_cset() {
         return;
     }
     RegisterHumongousWithInCSetFastTestClosure cl;
+    // 尝试把一个大对象 region 放入到一个集合中
     heap_region_iterate(&cl);
+    // 是否有回收候选 region
     _has_humongous_reclaim_candidates = cl.candidate_humongous() > 0;
+    // 刷到全局的脏卡队列中
     cl.flush_rem_set_entries();
 }
 ```
 
 ### register_humongous_regions_with_cset() 相关信息
 
-#### RegisterHumongousWithInCSetFastTestClosure
+#### RegisterHumongousWithInCSetFastTestClosure 闭包
 
 ```c++
 class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
@@ -268,29 +276,46 @@ class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
         }
         // 堆对象
         G1CollectedHeap *g1h = G1CollectedHeap::heap();
+        // 是否是一个回收候选的 region
         bool is_candidate = humongous_region_is_candidate(g1h, r);
+        // 这个 region 在 heap 中的索引
         uint rindex = r->hrm_index();
+        // 在 heap 中标记这个 region 是一个回收候选 region
         g1h->set_humongous_reclaim_candidate(rindex, is_candidate);
         if (is_candidate) {
+            // 候选次数 +1
             _candidate_humongous++;
+            // 把当前 region 放入一个集合，这个集合用于快速测试是否有引用指向了集合内元素
             g1h->register_humongous_region_with_cset(rindex);
             if (!r->rem_set()->is_empty()) {
+                // 转移用的记忆集不空
+                // 以下是 heap 管理的卡表
                 G1CardTable *ct = g1h->card_table();
+                // 迭代器，遍历的是当前 region 的 remSet 中记录的 other region 里的卡表
                 HeapRegionRemSetIterator hrrs(r->rem_set());
                 size_t card_index;
+                // 遍历卡表里的每个元素
                 while (hrrs.has_next(card_index)) {
+                    // card_ptr 是卡表指定元素的指针，指向索引为 card_index 的这个元素 
                     jbyte *card_ptr = (jbyte *) ct->byte_for_index(card_index);
+                    // card_ptr 指向的位置必须在已使用空间范围内
                     if (g1h->is_in_closed_subset(ct->addr_for(card_ptr))) {
+                        // 卡表元素的值没有标脏
                         if (*card_ptr != G1CardTable::dirty_card_val()) {
+                            // 进行标脏
                             *card_ptr = G1CardTable::dirty_card_val();
+                            // 入队到脏卡表队列中
                             _dcq.enqueue(card_ptr);
                         }
                     }
                 }
+                // 清理锁信息
                 r->rem_set()->clear_locked(true /* only_cardset */);
+                // 标记卡表处理完成
                 r->rem_set()->set_state_complete();
             }
         }
+        // 统计大 region 的个数
         _total_humongous++;
         return false;
     }
@@ -314,9 +339,92 @@ class RegisterHumongousWithInCSetFastTestClosure : public HeapRegionClosure {
         if (!region->rem_set()->is_complete()) {
             return false;
         }
-        // 对象是不是数组
+        // 对象是数组，且这个 region 是否是一个潜在的急切需要回收的候选 region
         return obj->is_typeArray() &&
                g1h->is_potential_eager_reclaim_candidate(region);
     }
 };
 ```
+
+</details>
+
+## 根扫描
+
+<details>
+<summary>相关代码</summary>
+
+```c++
+bool G1CollectedHeap::do_collection_pause_at_safepoint(double target_pause_time_ms) {
+    // 代码行数 2952
+    evacuate_collection_set(&per_thread_states);
+}
+```
+
+```c++
+void G1CollectedHeap::evacuate_collection_set(G1ParScanThreadStateSet *per_thread_states) {
+    // 已激活 worker 线程数量
+    const uint n_workers = workers()->active_workers();
+    // 根遍历的方法
+    G1RootProcessor root_processor(this, n_workers);
+    // 封装一个并行执行任务
+    G1ParTask g1_par_task(this, per_thread_states, _task_queues, &root_processor, n_workers);
+    // 开始同步执行
+    workers()->run_task(&g1_par_task);
+}
+```
+
+### evacuate_collection_set() 相关信息
+
+#### G1RootProcessor 与 G1ParTask
+
+<details>
+<summary>相关代码</summary>
+
+```c++
+class G1ParTask : public AbstractGangTask {
+protected:
+    G1RootProcessor* _root_processor; // 通过构造函数传入
+    void work(uint worker_id) {
+        _root_processor->evacuate_roots(pss, worker_id);
+    }
+};
+```
+
+```c++
+void G1RootProcessor::evacuate_roots(G1ParScanThreadState* pss, uint worker_i) {
+    G1EvacuationRootClosures *closures = pss->closures();
+    // 遍历java 线程的根，和 VMThrea的 线程的根
+    process_java_roots(closures, phase_times, worker_i);
+    // 结合上下文，这里是 false
+    if (closures->trace_metadata()) {
+        worker_has_discovered_all_strong_classes();
+    }
+    // 看不懂的一些根
+    process_vm_roots(closures, phase_times, worker_i);
+    // 字符串常量池的根
+    process_string_table_roots(closures, phase_times, worker_i);
+    if (!_process_strong_tasks.is_task_claimed(G1RP_PS_refProcessor_oops_do)) {
+        // 将并发标记的存活列表视为根
+        _g1h->ref_processor_cm()->weak_oops_do(closures->strong_oops());
+    }
+    if (closures->trace_metadata()) {
+        {
+            // 等待强引用检索完毕
+            wait_until_all_strong_classes_discovered();
+        }
+        // 类加载器的根
+        ClassLoaderDataGraph::roots_cld_do(NULL, closures->second_pass_weak_clds());
+    }
+    if (!_process_strong_tasks.is_task_claimed(G1RP_PS_filter_satb_buffers) &&
+        _g1h->collector_state()->mark_or_rebuild_in_progress()) {
+        // 并发标记期间做一些处理
+        G1BarrierSet::satb_mark_queue_set().filter_thread_buffers();
+    }
+    // 本线程处理完毕，并修改完成状态
+    _process_strong_tasks.all_tasks_completed(n_workers());
+}
+```
+
+</details>
+
+</details>
