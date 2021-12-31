@@ -78,27 +78,33 @@ HeapWord *G1CollectedHeap::attempt_allocation_slow(size_t word_size) {
 <details>
 <summary>路径</summary>
 
+1. 下面方法调用了触发 Young GC 的方法。如果再反查下面方法的调用方法，会看到了两个方法。后面介绍了
+
 ```c++
 inline HeapWord* G1CollectedHeap::attempt_allocation(size_t min_word_size, size_t desired_word_size, size_t* actual_word_size) {
-    // 先尝试在 TLAB 中分配对象
     HeapWord* result = _allocator->attempt_allocation(min_word_size, desired_word_size, actual_word_size);
     if (result == NULL) {
         // 分配失败
         *actual_word_size = desired_word_size;
         // 尝试慢分配 (因为分配过程涉及到锁，甚至有引发 GC 的可能)
         result = attempt_allocation_slow(desired_word_size);
+        // ————————————————————————————————————————————————
     }
 }
 ```
 
-### 调用分支一
+### 调用方法一
 
 <details>
-<summary>分支代码</summary>
+<summary>代码</summary>
+
+1. 相关代码如下
 
 ```c++
 HeapWord* G1CollectedHeap::allocate_new_tlab(size_t min_size, size_t requested_size, size_t* actual_size) {
+    // 在这里调用了 G1CollectedHeap::attempt_allocation() 方法
     return attempt_allocation(min_size, requested_size, actual_size);
+    // ——————————————————————————————————————————————————————————————
 }
 ```
 
@@ -106,25 +112,24 @@ HeapWord* G1CollectedHeap::allocate_new_tlab(size_t min_size, size_t requested_s
 HeapWord *MemAllocator::allocate_inside_tlab_slow(Allocation &allocation) const {
     HeapWord *mem = NULL;
     ThreadLocalAllocBuffer &tlab = _thread->tlab();
-    if (ThreadHeapSampler::enabled()) {
-        tlab.set_back_allocation_end();
-        mem = tlab.allocate(_word_size);
-        if (mem != NULL) {
-            allocation._tlab_end_reset_for_sample = true;
-            return mem;
-        }
-    }
+    // free() 表示 TLAB 的剩余空间，单位是字。
+    // refill_waste_limit() 表示 TLAB 空间浪费阈值。
+    // 阈值 = TLAB 大小 / TLABRefillWasteFraction。TLABRefillWasteFraction 的默认值是64
+    // 这里的意思可以理解为，如果 TLAB 分配不了了，但是可用空间在总 TLAB 空间的 1/64 之上，就为真
     if (tlab.free() > tlab.refill_waste_limit()) {
-        tlab.record_slow_allocation(_word_size);
         return NULL;
     }
+    // 考虑一个问题，旧的 TLAB 不够了，肯定要申请一个新的，而且优先在本线程专属的 eden region 中申请。
+    // 只有当专属的 eden region 空间不够了，才会考虑去公共 eden region 中申请。
+    // 如果 new_tlab_size 是0，就说明无法在专属的 eden region 中申请 TLAB
     size_t new_tlab_size = tlab.compute_size(_word_size);
     tlab.clear_before_allocation();
     if (new_tlab_size == 0) {
         return NULL;
     }
-    size_t min_tlab_size = ThreadLocalAllocBuffer::compute_min_size(_word_size);
+    // 在这里调用了 G1CollectedHeap::allocate_new_tlab() 方法
     mem = _heap->allocate_new_tlab(min_tlab_size, new_tlab_size, &allocation._allocated_tlab_size);
+    // ——————————————————————————————————————————————————————————————————————————————————
     if (mem == NULL) {
         return NULL;
     }
