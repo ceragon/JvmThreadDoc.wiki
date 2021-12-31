@@ -1,5 +1,7 @@
 # Young GC 的触发条件
 
+> 下面的代码都有省略，省略的原因是为了突出显示和 Young GC 触发条件有关的内容
+
 ## 概括
 
 ## 触发 Young GC 的方法
@@ -119,11 +121,10 @@ HeapWord *MemAllocator::allocate_inside_tlab_slow(Allocation &allocation) const 
     if (tlab.free() > tlab.refill_waste_limit()) {
         return NULL;
     }
-    // 考虑一个问题，旧的 TLAB 不够了，肯定要申请一个新的，而且优先在本线程专属的 eden region 中申请。
-    // 只有当专属的 eden region 空间不够了，才会考虑去公共 eden region 中申请。
-    // 如果 new_tlab_size 是0，就说明无法在专属的 eden region 中申请 TLAB
+    // compute_size 是用来计算新的 TLAB 的大小。
+    // _word_size 是当前待创建对象的大小
     size_t new_tlab_size = tlab.compute_size(_word_size);
-    tlab.clear_before_allocation();
+    // 为0只有一种情况，处于分配中的 eden region 无法容纳待创建对象
     if (new_tlab_size == 0) {
         return NULL;
     }
@@ -133,18 +134,21 @@ HeapWord *MemAllocator::allocate_inside_tlab_slow(Allocation &allocation) const 
     if (mem == NULL) {
         return NULL;
     }
-    tlab.fill(mem, mem + _word_size, allocation._allocated_tlab_size);
+    // 分配成功
     return mem;
 }
 ```
 
 ```c++
 HeapWord* MemAllocator::allocate_inside_tlab(Allocation& allocation) const {
+    // 先尝试在 TLAB 中分配
     HeapWord* mem = _thread->tlab().allocate(_word_size);
     if (mem != NULL) {
         return mem;
     }
+    // TLAB 空间不足，于是调用上面的那个方法
     return allocate_inside_tlab_slow(allocation);
+    // ————————————————————————————————————————
 }
 ```
 
@@ -158,22 +162,24 @@ HeapWord* MemAllocator::allocate_inside_tlab(Allocation& allocation) const {
 ```c++
 HeapWord* G1CollectedHeap::mem_allocate(size_t word_size, bool*  gc_overhead_limit_was_exceeded) {
     if (is_humongous(word_size)) {
+        // 大对象走专属的分配流程
         return attempt_allocation_humongous(word_size);
     }
     size_t dummy = 0;
+    // 调用上面的 G1CollectedHeap::attempt_allocation() 方法
     return attempt_allocation(word_size, word_size, &dummy);
+    // ————————————————————————————————————————————————
 }
 ```
 
 ```c++
 HeapWord *MemAllocator::allocate_outside_tlab(Allocation &allocation) const {
-    allocation._allocated_outside_tlab = true;
+    // 调用上面的 mem_allocate 方法
     HeapWord *mem = _heap->mem_allocate(_word_size, &allocation._overhead_limit_exceeded);
+    // ——————————————————————————————————————————————————————————————————————————————————
     if (mem == NULL) {
         return mem;
     }
-    size_t size_in_bytes = _word_size * HeapWordSize;
-    _thread->incr_allocated_bytes(size_in_bytes);
     return mem;
 }
 ```
@@ -188,11 +194,17 @@ HeapWord *MemAllocator::allocate_outside_tlab(Allocation &allocation) const {
 ```c++
 HeapWord* MemAllocator::mem_allocate(Allocation& allocation) const {
     if (UseTLAB) {
+        // 默认 TLAB 是开启的
+        // 尝试在 TLAB 中分配对象，
+        // 如果 TLAB 空间不足就尝试在当前分配中的 eden region 分配
         HeapWord* result = allocate_inside_tlab(allocation);
         if (result != NULL) {
             return result;
         }
     }
+    // 走到这里，说明 TLAB 和分配中的 eden region 没有足够空间
+    // 所谓的 outside 可以理解为非当前分配中的 eden region
+    // 所以这里是在向
     return allocate_outside_tlab(allocation);
 }
 ```
@@ -201,11 +213,10 @@ HeapWord* MemAllocator::mem_allocate(Allocation& allocation) const {
 oop MemAllocator::allocate() const {
     oop obj = NULL;
     {
+        // obj 是一个待分配空间的对象
         Allocation allocation(*this, &obj);
+        // 执行 obj 对象的空间分配工作
         HeapWord *mem = mem_allocate(allocation);
-        if (mem != NULL) {
-            obj = initialize(mem);
-        }
     }
     return obj;
 }
