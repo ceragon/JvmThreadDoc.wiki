@@ -1,6 +1,8 @@
 # Young GC 的触发条件
 
-## 相关方法
+## 概括
+
+## 触发 Young GC 的方法
 
 <details open>
 <summary>相关代码</summary>
@@ -71,7 +73,7 @@ HeapWord *G1CollectedHeap::attempt_allocation_slow(size_t word_size) {
 
 </details>
 
-## 调用 Young GC 的路径
+## 调用路径
 
 <details>
 <summary>路径</summary>
@@ -96,7 +98,7 @@ inline HeapWord* G1CollectedHeap::attempt_allocation(size_t min_word_size, size_
 
 ```c++
 HeapWord* G1CollectedHeap::allocate_new_tlab(size_t min_size, size_t requested_size, size_t* actual_size) {
-      return attempt_allocation(min_size, requested_size, actual_size);
+    return attempt_allocation(min_size, requested_size, actual_size);
 }
 ```
 
@@ -208,12 +210,133 @@ oop MemAllocator::allocate() const {
 
 </details>
 
-## attempt_allocation_slow() 相关信息
+## attempt_allocation_slow() 方法相关信息
 
 ### attempt_allocation_locked() 方法解析
 
+<details>
+<summary>解析</summary>
+
+```c++
+inline HeapWord *G1Allocator::attempt_allocation_locked(size_t word_size) {
+    HeapWord *result = mutator_alloc_region()->attempt_allocation_locked(word_size);
+    return result;
+}
+```
+
+```c++
+inline HeapWord* G1AllocRegion::attempt_allocation_locked(size_t word_size) {
+    size_t temp;
+    return attempt_allocation_locked(word_size, word_size, &temp);
+}
+```
+
+```c++
+inline HeapWord *G1AllocRegion::attempt_allocation_locked(size_t min_word_size,
+                                                          size_t desired_word_size,
+                                                          size_t *actual_word_size) {
+    HeapWord *result = attempt_allocation(min_word_size, desired_word_size, actual_word_size);
+    if (result != NULL) {
+        return result;
+    }
+    retire(true /* fill_up */);
+    result = new_alloc_region_and_allocate(desired_word_size, false /* force */);
+    if (result != NULL) {
+        *actual_word_size = desired_word_size;
+        return result;
+    }
+    return NULL;
+}
+```
+
+</details>
+
 ### attempt_allocation_force() 方法解析
+
+<details>
+<summary>解析</summary>
+
+```c++
+inline HeapWord* G1Allocator::attempt_allocation_force(size_t word_size) {
+    return mutator_alloc_region()->attempt_allocation_force(word_size);
+}
+```
+
+```c++
+inline HeapWord *G1AllocRegion::attempt_allocation_force(size_t word_size) {
+    HeapWord *result = new_alloc_region_and_allocate(word_size, true /* force */);
+    if (result != NULL) {
+        return result;
+    }
+    return NULL;
+}
+```
+
+</details>
 
 ### do_collection_pause() 方法解析
 
+<details>
+<summary>解析</summary>
+
+```c++
+HeapWord *G1CollectedHeap::do_collection_pause(size_t word_size,
+                                               uint gc_count_before,
+                                               bool *succeeded,
+                                               GCCause::Cause gc_cause) {
+    VM_G1CollectForAllocation op(word_size,
+                                 gc_count_before,
+                                 gc_cause,
+                                 false, /* should_initiate_conc_mark */
+                                 g1_policy()->max_pause_time_ms());
+    VMThread::execute(&op);
+    HeapWord *result = op.result();
+    bool ret_succeeded = op.prologue_succeeded() && op.pause_succeeded();
+    *succeeded = ret_succeeded;
+    return result;
+}
+```
+
+</details>
+
 ### attempt_allocation() 方法解析
+
+<details>
+<summary>解析</summary>
+
+```c++
+inline HeapWord* G1Allocator::attempt_allocation(size_t min_word_size,
+                                                 size_t desired_word_size,
+                                                 size_t* actual_word_size) {
+    HeapWord* result = mutator_alloc_region()->attempt_retained_allocation(min_word_size, desired_word_size, actual_word_size);
+    if (result != NULL) {
+        return result;
+    }
+    return mutator_alloc_region()->attempt_allocation(min_word_size, desired_word_size, actual_word_size);
+}
+```
+
+</details>
+
+## new_alloc_region_and_allocate() 解读
+
+<details>
+<summary>解读</summary>
+
+```c++
+HeapWord *G1AllocRegion::new_alloc_region_and_allocate(size_t word_size, bool force) {
+    HeapRegion *new_alloc_region = allocate_new_region(word_size, force);
+    if (new_alloc_region != NULL) {
+        new_alloc_region->reset_pre_dummy_top();
+        _used_bytes_before = new_alloc_region->used();
+        HeapWord *result = allocate(new_alloc_region, word_size);
+        OrderAccess::storestore();
+        update_alloc_region(new_alloc_region);
+        return result;
+    } else {
+        return NULL;
+    }
+}
+```
+
+</details>
