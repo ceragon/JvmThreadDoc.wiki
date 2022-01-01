@@ -242,7 +242,6 @@ inline HeapWord *G1Allocator::attempt_allocation_locked(size_t word_size) {
 
 ```c++
 inline HeapWord* G1AllocRegion::attempt_allocation_locked(size_t word_size) {
-    size_t temp;
     return attempt_allocation_locked(word_size, word_size, &temp);
 }
 ```
@@ -251,14 +250,15 @@ inline HeapWord* G1AllocRegion::attempt_allocation_locked(size_t word_size) {
 inline HeapWord *G1AllocRegion::attempt_allocation_locked(size_t min_word_size,
                                                           size_t desired_word_size,
                                                           size_t *actual_word_size) {
+    // 通过加锁的方式在 _alloc_region 中申请一块新的 TLAB 空间
     HeapWord *result = attempt_allocation(min_word_size, desired_word_size, actual_word_size);
     if (result != NULL) {
         return result;
     }
-    retire(true /* fill_up */);
+    // 尝试申请一个新的 eden region，并尝试在这块空间中分配。
+    // 第二个参数 false 表示申请 eden region 受最大值约束
     result = new_alloc_region_and_allocate(desired_word_size, false /* force */);
     if (result != NULL) {
-        *actual_word_size = desired_word_size;
         return result;
     }
     return NULL;
@@ -280,6 +280,8 @@ inline HeapWord* G1Allocator::attempt_allocation_force(size_t word_size) {
 
 ```c++
 inline HeapWord *G1AllocRegion::attempt_allocation_force(size_t word_size) {
+    // 本方法是在 G1AllocRegion 的子类 MutatorAllocRegion 中运行
+    // 第二个参数 true 表示无视 eden 区的上限，只要 heap 空间足够就分配新的 region
     HeapWord *result = new_alloc_region_and_allocate(word_size, true /* force */);
     if (result != NULL) {
         return result;
@@ -305,6 +307,8 @@ HeapWord *G1CollectedHeap::do_collection_pause(size_t word_size,
                                  gc_cause,
                                  false, /* should_initiate_conc_mark */
                                  g1_policy()->max_pause_time_ms());
+    // 在 VMThread 中执行 GC 的逻辑，并且是同步执行
+    // 执行 GC 的时候会先进行 STW
     VMThread::execute(&op);
     HeapWord *result = op.result();
     bool ret_succeeded = op.prologue_succeeded() && op.pause_succeeded();
