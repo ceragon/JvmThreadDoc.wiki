@@ -254,9 +254,56 @@ Java_sun_nio_ch_Net_accept(JNIEnv *env, jclass clazz, jobject fdo, jobject newfd
 }
 ```
 
-### IO 多路复用 - poll
+### connect 函数
 
-#### 修改 pollfd 列表
+```java
+public class Socket implements java.io.Closeable {
+    public void connect(SocketAddress endpoint, int timeout) throws IOException {
+        InetSocketAddress epoint = (InetSocketAddress) endpoint;
+        InetAddress addr = epoint.getAddress ();
+        int port = epoint.getPort();
+        if (!created)
+            createImpl(true);
+        if (!oldImpl)
+            impl.connect(epoint, timeout);
+        else if (timeout == 0) {
+            if (epoint.isUnresolved())
+                impl.connect(addr.getHostName(), port);
+            else
+                impl.connect(addr, port);
+        } else
+            throw new UnsupportedOperationException("SocketImpl.connect(addr, timeout)");
+        connected = true;
+    }
+}
+```
+
+```java
+class SocksSocketImpl extends PlainSocketImpl implements SocksConsts {
+    protected void connect(SocketAddress endpoint, int timeout) throws IOException {
+        super.connect(epoint, remainingMillis(deadlineMillis));
+    }
+}
+```
+
+```java
+abstract class AbstractPlainSocketImpl extends SocketImpl {
+    protected void connect(SocketAddress address, int timeout) throws IOException {
+        connectToAddress(this.address, port, timeout);
+    }
+    private void connectToAddress(InetAddress address, int port, int timeout) throws IOException {
+        doConnect(address, port, timeout);
+    }
+    synchronized void doConnect(InetAddress address, int port, int timeout) throws IOException {
+        socketConnect(address, port, timeout);
+    }
+    
+}
+```
+
+## IO 多路复用 - poll
+
+### 修改 pollfd 列表
 
 ```java
 class PollSelectorImpl extends SelectorImpl {
@@ -316,7 +363,7 @@ public final class SelectionKeyImpl extends AbstractSelectionKey {
 }
 ```
 
-#### 调用 poll
+### 调用 poll
 
 ```java
 public abstract class SelectorImpl extends AbstractSelector {
@@ -361,6 +408,46 @@ Java_sun_nio_ch_PollSelectorImpl_poll(JNIEnv *env, jclass clazz,
 }
 ```
 
-### IO 多路复用 - epoll
+## IO 多路复用 - epoll
 
-java 原生不支持 epoll
+java 原生不支持 epoll，以下使用 Netty 的 epoll 实现进行列举
+
+### epoll 初始化
+
+```java
+class EpollEventLoop extends SingleThreadEventLoop {
+    EpollEventLoop(EventLoopGroup parent, Executor executor, int maxEvents,
+                   SelectStrategy strategy, RejectedExecutionHandler rejectedExecutionHandler,
+                   EventLoopTaskQueueFactory taskQueueFactory, EventLoopTaskQueueFactory tailTaskQueueFactory) {
+        FileDescriptor epollFd = null;
+        FileDescriptor eventFd = null;
+        FileDescriptor timerFd = null;
+        this.epollFd = epollFd = Native.newEpollCreate();
+        this.eventFd = eventFd = Native.newEventFd();
+        this.timerFd = timerFd = Native.newTimerFd();
+        Native.epollCtlAdd(epollFd.intValue(), timerFd.intValue(), Native.EPOLLIN | Native.EPOLLET);
+    }
+}
+```
+
+### epoll_create
+
+```java
+public final class Native {
+    public static FileDescriptor newEpollCreate() {
+        return new FileDescriptor(epollCreate());
+    }
+    private static native int epollCreate();
+}
+```
+
+```c++
+static jint netty_epoll_native_epollCreate(JNIEnv* env, jclass clazz) {
+    jint efd = epoll_create(126);
+    return efd;
+}
+```
+
+### epoll_ctl
+
+### epoll_wait
