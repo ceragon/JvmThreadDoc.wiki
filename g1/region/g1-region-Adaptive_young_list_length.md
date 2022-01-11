@@ -19,6 +19,9 @@ class G1YoungGenSizer {
 
 ## 赋值过程
 
+<details>
+<summary>过程</summary>
+
 ```c++
 G1YoungGenSizer::G1YoungGenSizer() : _sizer_kind(SizerDefaults), 
         // _adaptive_size 的默认值是 true，在 NewRatio 参数生效之后会设为 false
@@ -32,7 +35,9 @@ G1YoungGenSizer::G1YoungGenSizer() : _sizer_kind(SizerDefaults),
         } else {
             _sizer_kind = SizerNewRatio;
             // 由于限定了年轻代的比例，所以大小无法自适应
+            // ————————————————————
             _adaptive_size = false;
+            // ————————————————————
             return;
         }
     }
@@ -47,7 +52,9 @@ G1YoungGenSizer::G1YoungGenSizer() : _sizer_kind(SizerDefaults),
             // 当前的策略是设置了最大和初始年轻代大小
             _sizer_kind = SizerMaxAndNewSize;
             // 只要初始值和最大值不一样，则就是年轻代自适应大小
+            // —————————————————————————————————————————————————————————————————————
             _adaptive_size = _min_desired_young_length != _max_desired_young_length;
+            // —————————————————————————————————————————————————————————————————————
         } else {
             // 仅设置了初始的年轻代大小
             _sizer_kind = SizerNewSizeOnly;
@@ -61,9 +68,13 @@ G1YoungGenSizer::G1YoungGenSizer() : _sizer_kind(SizerDefaults),
 }
 ```
 
+</details>
+
 ## 关于自适应
 
 当自适应启用时，且没有设置过 `NewSize` 或 `MaxNewSize`时，年轻代的初始 region 个数和最大 region 个数分别是多少呢？
+
+
 
 ### 相关代码
 
@@ -102,6 +113,9 @@ void G1YoungGenSizer::recalculate_min_max_young_length(uint number_of_heap_regio
 2. 方法的第一个参数 number_of_heap_regions，从字面意思来看是当前 heap 的 region 个数，但还是要深究一下。下面先看下最小值和最大值的计算方法，最后看下 number_of_heap_regions
    参数的来源.
 
+<details>
+<summary>最大值和最小值</summary>
+
 ### 初始 region 最小值
 
 下面的方法是计算初始大小的方法,参数 `G1NewSizePercent` 的默认值是 5
@@ -125,6 +139,11 @@ uint G1YoungGenSizer::calculate_default_max_length(uint new_number_of_heap_regio
    return MAX2(1U, default_value);
 }
 ```
+
+</details>
+
+<details>
+<summary>number_of_heap_regions 参数来源</summary>
 
 ### number_of_heap_regions 参数来源
 
@@ -174,6 +193,7 @@ void G1Policy::record_new_heap_size(uint new_number_of_regions) {
 
 上述方法的调用共有三处，过于复杂暂时不去解读三个调用的内容.
 
+
 ##### 调用一
 
 ```c++
@@ -213,3 +233,4 @@ void G1CollectedHeap::shrink_helper(size_t shrink_bytes) {
     }
 }
 ```
+</details>
