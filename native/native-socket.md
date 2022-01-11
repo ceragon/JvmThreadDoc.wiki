@@ -676,3 +676,6 @@ Java_sun_nio_ch_FileDispatcherImpl_write0(JNIEnv *env, jclass clazz,
     return convertReturnVal(env, write(fd, buf, len), JNI_FALSE);
 }
 ```
+
+## close
+
