@@ -2,6 +2,8 @@
 
 ## server 监听
 
+一段标准的 java 启动 server socket 监听的方法
+
 ```java
 public class SocketServer {
     private static final int PORT = 80;
@@ -17,6 +19,8 @@ public class SocketServer {
 }
 ```
 
+socket 创建方法
+
 ```java
 public class ServerSocket implements java.io.Closeable {
     SocketImpl getImpl() throws SocketException {
@@ -31,6 +35,8 @@ public class ServerSocket implements java.io.Closeable {
 }
 ```
 
+监听的方法
+
 ```java
 public class ServerSocket implements java.io.Closeable {
     public void bind(SocketAddress endpoint, int backlog) throws IOException {
@@ -40,7 +46,9 @@ public class ServerSocket implements java.io.Closeable {
 }
 ```
 
-### socket 方法
+### socket 创建
+
+#### java 实现
 
 ```java
 public final class NioSocketImpl extends SocketImpl implements PlatformSocketImpl {
@@ -68,6 +76,8 @@ public class Net {
 }
 ```
 
+#### native 实现
+
 ```c++
 JNIEXPORT jint JNICALL
 Java_sun_nio_ch_Net_socket0(JNIEnv *env, jclass cl, jboolean preferIPv6,
@@ -94,6 +104,8 @@ Java_sun_nio_ch_Net_socket0(JNIEnv *env, jclass cl, jboolean preferIPv6,
 
 ### bind 方法
 
+#### java 实现
+
 ```java
 public final class NioSocketImpl extends SocketImpl implements PlatformSocketImpl {
     protected void bind(InetAddress host, int port) throws IOException {
@@ -114,6 +126,8 @@ public class Net {
     private static native void bind0(FileDescriptor fd, boolean preferIPv6, boolean useExclBind, InetAddress addr, int port) throws IOException;
 }
 ```
+
+#### native 实现
 
 ```c++
 JNIEXPORT void JNICALL
@@ -146,6 +160,8 @@ NET_Bind(int fd, SOCKETADDRESS *sa, int len)
 
 ### listen 方法
 
+#### java 实现
+
 ```java
 public final class NioSocketImpl extends SocketImpl implements PlatformSocketImpl {
     protected void listen(int backlog) throws IOException {
@@ -161,6 +177,8 @@ public class Net {
 }
 ```
 
+#### native 实现
+
 ```c++
 JNIEXPORT void JNICALL
 Java_sun_nio_ch_Net_listen(JNIEnv *env, jclass cl, jobject fdo, jint backlog) {
@@ -170,6 +188,8 @@ Java_sun_nio_ch_Net_listen(JNIEnv *env, jclass cl, jobject fdo, jint backlog) {
 ```
 
 ### accept 函数
+
+#### java 实现
 
 ```java
 public class ServerSocket implements java.io.Closeable {
@@ -226,6 +246,8 @@ public class Net {
 }
 ```
 
+#### native 实现
+
 ```c++
 JNIEXPORT jint JNICALL
 Java_sun_nio_ch_Net_accept(JNIEnv *env, jclass clazz, jobject fdo, jobject newfdo, jobjectArray isaa) {
@@ -255,6 +277,8 @@ Java_sun_nio_ch_Net_accept(JNIEnv *env, jclass clazz, jobject fdo, jobject newfd
 ```
 
 ### connect 函数
+
+#### java 实现
 
 ```java
 public class Socket implements java.io.Closeable {
@@ -307,6 +331,8 @@ public class Net {
 }
 ```
 
+#### native 实现
+
 ```c++
 Java_sun_nio_ch_Net_connect0(JNIEnv *env, jclass clazz, jboolean preferIPv6,
                              jobject fdo, jobject iao, jint port) {
@@ -322,6 +348,8 @@ Java_sun_nio_ch_Net_connect0(JNIEnv *env, jclass clazz, jboolean preferIPv6,
 ## IO 多路复用 - poll
 
 ### 修改 pollfd 列表
+
+#### java 实现
 
 ```java
 class PollSelectorImpl extends SelectorImpl {
@@ -383,6 +411,8 @@ public final class SelectionKeyImpl extends AbstractSelectionKey {
 
 ### 调用 poll
 
+#### java 实现
+
 ```java
 public abstract class SelectorImpl extends AbstractSelector {
     @Override
@@ -413,6 +443,8 @@ class PollSelectorImpl extends SelectorImpl {
 }
 ```
 
+#### native 实现
+
 ```c++
 JNIEXPORT jint JNICALL
 Java_sun_nio_ch_PollSelectorImpl_poll(JNIEnv *env, jclass clazz,
@@ -432,6 +464,8 @@ java 原生不支持 epoll，以下使用 Netty 的 epoll 实现进行列举
 
 ### epoll 初始化
 
+#### java 实现
+
 ```java
 class EpollEventLoop extends SingleThreadEventLoop {
     EpollEventLoop(EventLoopGroup parent, Executor executor, int maxEvents,
@@ -450,6 +484,8 @@ class EpollEventLoop extends SingleThreadEventLoop {
 
 ### epoll_create
 
+#### java 实现
+
 ```java
 public final class Native {
     public static FileDescriptor newEpollCreate() {
@@ -459,6 +495,8 @@ public final class Native {
 }
 ```
 
+#### native 实现
+
 ```c++
 static jint netty_epoll_native_epollCreate(JNIEnv* env, jclass clazz) {
     jint efd = epoll_create(126);
@@ -467,6 +505,8 @@ static jint netty_epoll_native_epollCreate(JNIEnv* env, jclass clazz) {
 ```
 
 ### epoll_ctl
+
+#### java 实现
 
 ```java
 class EpollEventLoop extends SingleThreadEventLoop {
@@ -485,6 +525,8 @@ public final class Native {
     private static native int epollCtlAdd0(int efd, int fd, int flags);
 }
 ```
+
+#### native 实现
 
 ```c++
 static jint netty_epoll_native_epollCtlAdd0(JNIEnv* env, jclass clazz, jint efd, jint fd, jint flags) {
@@ -516,6 +558,8 @@ events 支持的类型如下：
 
 ### epoll_wait
 
+#### java 实现
+
 ```java
 class EpollEventLoop extends SingleThreadEventLoop {
     private int epollWaitNoTimerChange() throws IOException {
@@ -537,6 +581,8 @@ public final class Native {
 }
 ```
 
+#### native 实现
+
 ```c++
 static jint netty_epoll_native_epollWait(JNIEnv* env, jclass clazz, jint efd, jlong address, jint len, jint timeout) {
     struct epoll_event *ev = (struct epoll_event*) (intptr_t) address;
@@ -554,6 +600,8 @@ static jint netty_epoll_native_epollWait(JNIEnv* env, jclass clazz, jint efd, jl
 
 ## read
 
+### java 实现
+
 ```java
 class SocketChannelImpl extends SocketChannel implements SelChImpl {
     public int read(ByteBuffer buf) throws IOException {
@@ -561,6 +609,7 @@ class SocketChannelImpl extends SocketChannel implements SelChImpl {
     }
 }
 ```
+
 
 ```java
 public class IOUtil {
@@ -604,6 +653,8 @@ class SocketDispatcher extends NativeDispatcher {
 }
 ```
 
+### native 实现
+
 ```c++
 JNIEXPORT jint JNICALL
  Java_sun_nio_ch_SocketDispatcher_read0(JNIEnv *env, jclass clazz,
@@ -624,6 +675,8 @@ JNIEXPORT jint JNICALL
 ```
 
 ## write
+
+### java 实现
 
 ```java
 class SocketChannelImpl extends SocketChannel implements SelChImpl {
@@ -665,6 +718,8 @@ class FileDispatcherImpl extends FileDispatcher {
     static native int write0(FileDescriptor fd, long address, int len) throws IOException;
 }
 ```
+
+### native 实现
 
 ```c++
 JNIEXPORT jint JNICALL
