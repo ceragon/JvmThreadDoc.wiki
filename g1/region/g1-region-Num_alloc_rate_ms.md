@@ -14,7 +14,7 @@ int G1Analytics::num_alloc_rate_ms() const {
 
 ## _alloc_rate_ms_seq 是什么
 
-以下 _alloc_rate_ms_seq 的赋值代码，它是 `TruncatedSeq` 类的对象.其中传参 `TruncatedSeqLength` 是个常亮,值是 10.
+以下 _alloc_rate_ms_seq 的赋值代码，它是 `TruncatedSeq` 类的对象.其中传参 `TruncatedSeqLength` 是个常量,值是 10.
 
 ```c++
 G1Analytics::G1Analytics(const G1Predictions* predictor) :
