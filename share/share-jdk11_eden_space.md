@@ -1,0 +1,172 @@
+## 参数
+
+```text
+-Xms19500M
+-Xmx19500M
+-XX:+UseG1GC
+-XX:+AlwaysPreTouch
+-XX:MaxGCPauseMillis=400
+-XX:+UnlockExperimentalVMOptions
+-XX:G1MaxNewSizePercent=80
+-Xlog:gc*=info:file=/usr/local/tomcat/logs/gc.log:time,tags,level
+```
+
+- region size: 8Mb
+- region max num: 2438
+- _min_heap_byte_size: 20451426304(byte) = 19972096(kb) = 19504(Mb) = 8 * 2438
+- min young length: 2438 * 5% = 121
+- max young length: 2438 * 80% = 1950
+- _reserve_regions: 2438 * 10% = 243.8 = 244(ceil)
+- use regions: 2438 - 244 = 2194
+
+## 日志
+
+```text
+[2022-01-25T19:23:57.286+0000][info][gc,start      ] GC(36) Pause Young (Normal) (G1 Evacuation Pause)
+[2022-01-25T19:23:57.287+0000][info][gc,task       ] GC(36) Using 11 workers of 11 for evacuation
+[2022-01-25T19:23:57.366+0000][info][gc,phases     ] GC(36)   Pre Evacuate Collection Set: 0.2ms
+[2022-01-25T19:23:57.366+0000][info][gc,phases     ] GC(36)   Evacuate Collection Set: 73.3ms
+[2022-01-25T19:23:57.366+0000][info][gc,phases     ] GC(36)   Post Evacuate Collection Set: 5.7ms
+[2022-01-25T19:23:57.366+0000][info][gc,phases     ] GC(36)   Other: 0.6ms
+[2022-01-25T19:23:57.366+0000][info][gc,heap       ] GC(36) Eden regions: 1893->0(1898)
+[2022-01-25T19:23:57.366+0000][info][gc,heap       ] GC(36) Survivor regions: 57->52(244)
+[2022-01-25T19:23:57.366+0000][info][gc,heap       ] GC(36) Old regions: 64->65
+[2022-01-25T19:23:57.366+0000][info][gc,heap       ] GC(36) Humongous regions: 0->0
+[2022-01-25T19:23:57.366+0000][info][gc,metaspace  ] GC(36) Metaspace: 114532K->114532K(1153024K)
+[2022-01-25T19:23:57.366+0000][info][gc            ] GC(36) Pause Young (Normal) (G1 Evacuation Pause) 16098M->921M(19504M) 79.885ms
+[2022-01-25T19:23:57.366+0000][info][gc,cpu        ] GC(36) User=0.86s Sys=0.00s Real=0.08s
+[2022-01-25T19:24:12.305+0000][info][gc,start      ] GC(37) Pause Young (Normal) (G1 Evacuation Pause)
+[2022-01-25T19:24:12.305+0000][info][gc,task       ] GC(37) Using 11 workers of 11 for evacuation
+[2022-01-25T19:24:12.376+0000][info][gc,phases     ] GC(37)   Pre Evacuate Collection Set: 0.2ms
+[2022-01-25T19:24:12.376+0000][info][gc,phases     ] GC(37)   Evacuate Collection Set: 63.7ms
+[2022-01-25T19:24:12.376+0000][info][gc,phases     ] GC(37)   Post Evacuate Collection Set: 6.2ms
+[2022-01-25T19:24:12.376+0000][info][gc,phases     ] GC(37)   Other: 0.6ms
+[2022-01-25T19:24:12.376+0000][info][gc,heap       ] GC(37) Eden regions: 1898->0(80)
+[2022-01-25T19:24:12.376+0000][info][gc,heap       ] GC(37) Survivor regions: 52->41(244)
+[2022-01-25T19:24:12.376+0000][info][gc,heap       ] GC(37) Old regions: 65->65
+[2022-01-25T19:24:12.376+0000][info][gc,heap       ] GC(37) Humongous regions: 0->0
+[2022-01-25T19:24:12.376+0000][info][gc,metaspace  ] GC(37) Metaspace: 114534K->114534K(1153024K)
+[2022-01-25T19:24:12.376+0000][info][gc            ] GC(37) Pause Young (Normal) (G1 Evacuation Pause) 16105M->834M(19504M) 70.736ms
+[2022-01-25T19:24:12.376+0000][info][gc,cpu        ] GC(37) User=0.75s Sys=0.00s Real=0.07s
+[2022-01-25T19:24:12.980+0000][info][gc,start      ] GC(38) Pause Young (Normal) (G1 Evacuation Pause)
+[2022-01-25T19:24:12.980+0000][info][gc,task       ] GC(38) Using 11 workers of 11 for evacuation
+[2022-01-25T19:24:13.087+0000][info][gc,phases     ] GC(38)   Pre Evacuate Collection Set: 0.2ms
+[2022-01-25T19:24:13.087+0000][info][gc,phases     ] GC(38)   Evacuate Collection Set: 104.9ms
+[2022-01-25T19:24:13.087+0000][info][gc,phases     ] GC(38)   Post Evacuate Collection Set: 1.3ms
+[2022-01-25T19:24:13.087+0000][info][gc,phases     ] GC(38)   Other: 0.5ms
+[2022-01-25T19:24:13.087+0000][info][gc,heap       ] GC(38) Eden regions: 80->0(1933)
+[2022-01-25T19:24:13.087+0000][info][gc,heap       ] GC(38) Survivor regions: 41->16(16)
+[2022-01-25T19:24:13.087+0000][info][gc,heap       ] GC(38) Old regions: 65->111
+[2022-01-25T19:24:13.087+0000][info][gc,heap       ] GC(38) Humongous regions: 0->0
+[2022-01-25T19:24:13.087+0000][info][gc,metaspace  ] GC(38) Metaspace: 114534K->114534K(1153024K)
+[2022-01-25T19:24:13.087+0000][info][gc            ] GC(38) Pause Young (Normal) (G1 Evacuation Pause) 1474M->1006M(19504M) 107.010ms
+[2022-01-25T19:24:13.087+0000][info][gc,cpu        ] GC(38) User=1.16s Sys=0.00s Real=0.10s
+[2022-01-25T19:24:13.857+0000][info][gc,start      ] GC(39) Pause Young (Normal) (G1 Evacuation Pause)
+[2022-01-25T19:24:13.857+0000][info][gc,task       ] GC(39) Using 11 workers of 11 for evacuation
+[2022-01-25T19:24:14.026+0000][info][gc,phases     ] GC(39)   Pre Evacuate Collection Set: 0.2ms
+[2022-01-25T19:24:14.026+0000][info][gc,phases     ] GC(39)   Evacuate Collection Set: 166.8ms
+[2022-01-25T19:24:14.026+0000][info][gc,phases     ] GC(39)   Post Evacuate Collection Set: 1.5ms
+[2022-01-25T19:24:14.026+0000][info][gc,phases     ] GC(39)   Other: 0.5ms
+[2022-01-25T19:24:14.026+0000][info][gc,heap       ] GC(39) Eden regions: 105->0(105)
+[2022-01-25T19:24:14.026+0000][info][gc,heap       ] GC(39) Survivor regions: 16->16(16)
+[2022-01-25T19:24:14.026+0000][info][gc,heap       ] GC(39) Old regions: 111->188
+[2022-01-25T19:24:14.026+0000][info][gc,heap       ] GC(39) Humongous regions: 0->0
+[2022-01-25T19:24:14.026+0000][info][gc,metaspace  ] GC(39) Metaspace: 114535K->114535K(1153024K)
+[2022-01-25T19:24:14.026+0000][info][gc            ] GC(39) Pause Young (Normal) (G1 Evacuation Pause) 1846M->1623M(19504M) 169.080ms
+[2022-01-25T19:24:14.026+0000][info][gc,cpu        ] GC(39) User=1.83s Sys=0.00s Real=0.17s
+```
+
+| gc times    | eden num | survivor num | young gen num | old gen num | heap use num | free list num    | base_free_regions |
+|-------------|----------|--------------|---------------|-------------|--------------|------------------|-------------------|
+| 36(before)  | 1893     | 57           | 1950          | 64          | 2014         |                  |
+| 36(after)   | 1898     | 52           | 1950          | 65          | 2015         | 2438-52-65=2321  |
+| 37(before)  | 1898     | 52           | 1950          | 65          | 2015         |                  |
+| 37(after)   | 80       | 41           | 121           | 65          | 186          | 2438-41-65=2332  | 2332-244=2088     |
+| 38(before)  | 80       | 41           | 121           | 65          | 186          |
+| 38(after)   | 1933     | 16           | 1949          | 111         | 2060         |
+| 39(before)  | 105      | 16           | 121           | 111         | 232          |
+| 39(after)   | 105      | 16           | 121           | 188         | 309          |
+
+- free: 2088 - 121 = 1967
+- safety_factor: 2.2
+-
+
+## young gen 变为最小值的条件
+
+### 条件一
+
+```c++
+uint
+G1Policy::calculate_young_list_target_length(size_t rs_lengths,
+                                             uint base_min_length,
+                                             uint desired_min_length,
+                                             uint desired_max_length) const {
+    
+    if (desired_max_length <= desired_min_length) {
+        return desired_min_length;
+    }
+}
+```
+
+### 条件二
+
+```c++
+uint
+G1Policy::calculate_young_list_target_length(size_t rs_lengths,
+                                             uint base_min_length,
+                                             uint desired_min_length,
+                                             uint desired_max_length) const {
+    G1YoungLengthPredictor p(collector_state()->mark_or_rebuild_in_progress(),
+                             base_time_ms,
+                             base_free_regions,
+                             target_pause_time_ms,
+                             this);
+    if (p.will_fit(min_young_length)) {
+        
+    }
+    return base_min_length + min_young_length;
+}
+```
+
+```c++
+class G1YoungLengthPredictor {
+    bool will_fit(uint young_length) const {
+      if (young_length >= _base_free_regions) {
+          // end condition 1: not enough space for the young regions
+          return false;
+      }
+
+      const double accum_surv_rate = _policy->accum_yg_surv_rate_pred((int) young_length - 1);
+      const size_t bytes_to_copy =
+              (size_t) (accum_surv_rate * (double) HeapRegion::GrainBytes);
+      const double copy_time_ms =
+              _policy->analytics()->predict_object_copy_time_ms(bytes_to_copy, _during_cm);
+      const double young_other_time_ms = _policy->analytics()->predict_young_other_time_ms(young_length);
+      const double pause_time_ms = _base_time_ms + copy_time_ms + young_other_time_ms;
+      if (pause_time_ms > _target_pause_time_ms) {
+          // end condition 2: prediction is over the target pause time
+          return false;
+      }
+
+      const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
+
+      // When copying, we will likely need more bytes free than is live in the region.
+      // Add some safety margin to factor in the confidence of our guess, and the
+      // natural expected waste.
+      // (100.0 / G1ConfidencePercent) is a scale factor that expresses the uncertainty
+      // of the calculation: the lower the confidence, the more headroom.
+      // (100 + TargetPLABWastePct) represents the increase in expected bytes during
+      // copying due to anticipated waste in the PLABs.
+      const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
+      const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
+
+      if (expected_bytes_to_copy > free_bytes) {
+          // end condition 3: out-of-space
+          return false;
+      }
+
+      // success!
+      return true;
+    }
+};
+```

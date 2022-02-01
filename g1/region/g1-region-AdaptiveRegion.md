@@ -177,3 +177,51 @@ double G1MMUTrackerQueue::calculate_gc_time(double current_time) {
   return gc_time;
 }
 ```
+
+### calculate_young_list_target_length()
+
+```c++
+uint G1Policy::calculate_young_list_target_length(size_t rs_lengths,
+                                             uint base_min_length,
+                                             uint desired_min_length,
+                                             uint desired_max_length) const {
+    uint min_young_length = desired_min_length - base_min_length;
+    uint max_young_length = desired_max_length - base_min_length;
+
+    const double target_pause_time_ms = _mmu_tracker->max_gc_time() * 1000.0;
+    const double survivor_regions_evac_time = predict_survivor_regions_evac_time();
+    const size_t pending_cards = _analytics->predict_pending_cards();
+    const size_t adj_rs_lengths = rs_lengths + _analytics->predict_rs_length_diff();
+    const size_t scanned_cards = _analytics->predict_card_num(adj_rs_lengths, true /* for_young_gc */);
+    const double base_time_ms =
+            predict_base_elapsed_time_ms(pending_cards, scanned_cards) +
+            survivor_regions_evac_time;
+    const uint available_free_regions = _free_regions_at_end_of_collection;
+    const uint base_free_regions =
+            available_free_regions > _reserve_regions ? available_free_regions - _reserve_regions : 0;
+
+    G1YoungLengthPredictor p(collector_state()->mark_or_rebuild_in_progress(),
+                             base_time_ms,
+                             base_free_regions,
+                             target_pause_time_ms,
+                             this);
+    if (p.will_fit(min_young_length)) {
+        if (p.will_fit(max_young_length)) {
+            min_young_length = max_young_length;
+        } else {
+            uint diff = (max_young_length - min_young_length) / 2;
+            while (diff > 0) {
+                uint young_length = min_young_length + diff;
+                if (p.will_fit(young_length)) {
+                    min_young_length = young_length;
+                } else {
+                    max_young_length = young_length;
+                }
+                diff = (max_young_length - min_young_length) / 2;
+            }
+        }
+    } else {
+    }
+    return base_min_length + min_young_length;
+}
+```
