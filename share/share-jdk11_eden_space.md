@@ -80,7 +80,7 @@
 |-------------|----------|--------------|---------------|-------------|--------------|------------------|-------------------|
 | 36(before)  | 1893     | 57           | 1950          | 64          | 2014         |                  |
 | 36(after)   | 1898     | 52           | 1950          | 65          | 2015         | 2438-52-65=2321  |
-| 37(before)  | 1898     | 52           | 1950          | 65          | 2015         |                  |
+| 37(before)  | 1898     | 52           | 1950          | 65          | 2015         | 2438-52-65=2321  | 2321-244=2087     |
 | 37(after)   | 80       | 41           | 121           | 65          | 186          | 2438-41-65=2332  | 2332-244=2088     |
 | 38(before)  | 80       | 41           | 121           | 65          | 186          |
 | 38(after)   | 1933     | 16           | 1949          | 111         | 2060         |
@@ -89,84 +89,152 @@
 
 - free: 2088 - 121 = 1967
 - safety_factor: 2.2
--
 
 ## young gen 变为最小值的条件
 
 ### 条件一
 
 ```c++
-uint
-G1Policy::calculate_young_list_target_length(size_t rs_lengths,
+uint G1Policy::calculate_young_list_target_length(size_t rs_lengths,
                                              uint base_min_length,
                                              uint desired_min_length,
                                              uint desired_max_length) const {
-    
     if (desired_max_length <= desired_min_length) {
         return desired_min_length;
     }
 }
 ```
 
+desired_max_length 的赋值
+```c++
+void G1YoungGenSizer::adjust_max_new_size(uint number_of_heap_regions) {
+    uint temp = _min_desired_young_length;
+    uint result = _max_desired_young_length;
+    recalculate_min_max_young_length(number_of_heap_regions, &temp, &result);
+}
+```
+
+计算可知，desired_max_length == 2438 * 80% = 1950
+
+```c++
+uint G1YoungGenSizer::calculate_default_max_length(uint new_number_of_heap_regions) {
+    uint default_value = (new_number_of_heap_regions * G1MaxNewSizePercent) / 100;
+    return MAX2(1U, default_value);
+}
+```
+
+
 ### 条件二
 
 ```c++
-uint
-G1Policy::calculate_young_list_target_length(size_t rs_lengths,
+uint G1Policy::calculate_young_list_target_length(size_t rs_lengths,
                                              uint base_min_length,
                                              uint desired_min_length,
                                              uint desired_max_length) const {
+    uint min_young_length = desired_min_length - base_min_length;
+    const double base_time_ms = 
+        predict_base_elapsed_time_ms(pending_cards, rs_length);
+    const uint available_free_regions = _free_regions_at_end_of_collection;
+    // _reserve_regions 是 244
+    const uint base_free_regions =
+        available_free_regions > _reserve_regions ? available_free_regions - _reserve_regions : 0;
     G1YoungLengthPredictor p(collector_state()->mark_or_rebuild_in_progress(),
                              base_time_ms,
                              base_free_regions,
                              target_pause_time_ms,
                              this);
     if (p.will_fit(min_young_length)) {
-        
+        if (p.will_fit(max_young_length)) {
+            min_young_length = max_young_length;
+        } else {
+        }
     }
     return base_min_length + min_young_length;
 }
 ```
 
+分析如下：
+
+- condition 1: 不好说，因为 _base_free_regions 在每次 GC 后就会把 eden 区清空并加入该列表
+- condition 2: 上一次是 79ms，而最大值是 400ms
+- condition 3: 如果走到了这里，则 _base_free_regions 至少大于 365。_base_free_regions - young_length >= 244
+
+假设 _available_free_regions == 2321，则 
+- base_free_regions = 2321 - 244 = 2087
+- _base_free_regions - young_length = 2087 - 121 = 1966 (free_bytes)
+- safety_factor = (100 / 50) * (100 + 10) / 100 = 2.2
+- 需要 copy 的空间 >= 894
+
+
 ```c++
 class G1YoungLengthPredictor {
+    const double _base_time_ms;
+    const double _base_free_regions;
+    const double _target_pause_time_ms;
     bool will_fit(uint young_length) const {
-      if (young_length >= _base_free_regions) {
-          // end condition 1: not enough space for the young regions
-          return false;
-      }
-
-      const double accum_surv_rate = _policy->accum_yg_surv_rate_pred((int) young_length - 1);
-      const size_t bytes_to_copy =
-              (size_t) (accum_surv_rate * (double) HeapRegion::GrainBytes);
-      const double copy_time_ms =
-              _policy->analytics()->predict_object_copy_time_ms(bytes_to_copy, _during_cm);
-      const double young_other_time_ms = _policy->analytics()->predict_young_other_time_ms(young_length);
-      const double pause_time_ms = _base_time_ms + copy_time_ms + young_other_time_ms;
-      if (pause_time_ms > _target_pause_time_ms) {
-          // end condition 2: prediction is over the target pause time
-          return false;
-      }
-
-      const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
-
-      // When copying, we will likely need more bytes free than is live in the region.
-      // Add some safety margin to factor in the confidence of our guess, and the
-      // natural expected waste.
-      // (100.0 / G1ConfidencePercent) is a scale factor that expresses the uncertainty
-      // of the calculation: the lower the confidence, the more headroom.
-      // (100 + TargetPLABWastePct) represents the increase in expected bytes during
-      // copying due to anticipated waste in the PLABs.
-      const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
-      const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
-
-      if (expected_bytes_to_copy > free_bytes) {
-          // end condition 3: out-of-space
-          return false;
-      }
-
-      // success!
-      return true;
+        // 如果 young_length 是 121，那么 _base_free_regions 最大是 121 + 244 = 365
+        if (young_length >= _base_free_regions) {
+            // end condition 1: not enough space for the young regions
+            return false;
+        }
+        const double accum_surv_rate = _policy->accum_yg_surv_rate_pred((int) young_length - 1);
+        const size_t bytes_to_copy = (size_t) (accum_surv_rate * (double) HeapRegion::GrainBytes);
+        const double copy_time_ms = _policy->analytics()->predict_object_copy_time_ms(bytes_to_copy, _during_cm);
+        const double young_other_time_ms = _policy->analytics()->predict_young_other_time_ms(young_length);
+        const double pause_time_ms = _base_time_ms + copy_time_ms + young_other_time_ms;
+        if (pause_time_ms > _target_pause_time_ms) {
+            // end condition 2: prediction is over the target pause time
+            return false;
+        }
+        const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
+        // When copying, we will likely need more bytes free than is live in the region.
+        // Add some safety margin to factor in the confidence of our guess, and the
+        // natural expected waste.
+        // (100.0 / G1ConfidencePercent) is a scale factor that expresses the uncertainty
+        // of the calculation: the lower the confidence, the more headroom.
+        // (100 + TargetPLABWastePct) represents the increase in expected bytes during
+        // copying due to anticipated waste in the PLABs.
+        const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
+        const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
+        if (expected_bytes_to_copy > free_bytes) {
+            // end condition 3: out-of-space
+            return false;
+        }
+        // success!
+        return true;
     }
 };
 ```
+
+#### _reserve_regions 赋值
+
+```c++
+void G1Policy::record_new_heap_size(uint new_number_of_regions) {
+    double reserve_regions_d = (double) new_number_of_regions * _reserve_factor;
+    _reserve_regions = (uint) ceil(reserve_regions_d);
+}
+```
+
+#### _free_regions_at_end_of_collection 赋值
+
+```c++
+void G1Policy::record_collection_pause_end(double pause_time_ms, bool concurrent_operation_is_full_mark) {
+    _free_regions_at_end_of_collection = _g1h->num_free_regions();
+}
+```
+
+```c++
+class G1CollectedHeap : public CollectedHeap {
+    uint num_free_regions() const { return _hrm.num_free_regions(); }
+};
+```
+
+```c++
+class HeapRegionManager: public CHeapObj<mtGC> {
+    FreeRegionList _free_list;
+    uint num_free_regions() const {
+        return _free_list.length();
+    }
+};
+```
+
