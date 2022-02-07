@@ -87,8 +87,7 @@
 | 39(before)  | 105      | 16           | 121           | 111         | 232          |
 | 39(after)   | 105      | 16           | 121           | 188         | 309          |
 
-- free: 2088 - 121 = 1967
-- safety_factor: 2.2
+
 
 ## young gen 变为最小值的条件
 
@@ -123,7 +122,6 @@ uint G1YoungGenSizer::calculate_default_max_length(uint new_number_of_heap_regio
 }
 ```
 
-
 ### 条件二
 
 ```c++
@@ -155,6 +153,17 @@ uint G1Policy::calculate_young_list_target_length(size_t rs_lengths,
 
 分析如下：
 
+参数
+- free list num: 2438 - 41 - 65 = 2332
+- safety_factor: 2.2
+- young_length: 121
+- _reserve_regions: 2438 * 10% = 243.8 = 244(ceil)
+- _base_free_regions: 2332 - 244 = 2088
+- free_bytes: (2088 - 121) * 8Mb = 1967 * 8Mb = 15736Mb
+- expected_bytes_to_copy: 1967 / 2.2 * 8Mb = 894 * 8Mb = 7184Mb
+- 
+
+条件
 - condition 1: 不好说，因为 _base_free_regions 在每次 GC 后就会把 eden 区清空并加入该列表
 - condition 2: 上一次是 79ms，而最大值是 400ms
 - condition 3: 如果走到了这里，则 _base_free_regions 至少大于 365。_base_free_regions - young_length >= 244
@@ -178,22 +187,19 @@ class G1YoungLengthPredictor {
             return false;
         }
         const double accum_surv_rate = _policy->accum_yg_surv_rate_pred((int) young_length - 1);
-        const size_t bytes_to_copy = (size_t) (accum_surv_rate * (double) HeapRegion::GrainBytes);
-        const double copy_time_ms = _policy->analytics()->predict_object_copy_time_ms(bytes_to_copy, _during_cm);
-        const double young_other_time_ms = _policy->analytics()->predict_young_other_time_ms(young_length);
-        const double pause_time_ms = _base_time_ms + copy_time_ms + young_other_time_ms;
+        const size_t bytes_to_copy = (size_t) (accum_surv_rate * 
+                (double) HeapRegion::GrainBytes);
+        const double copy_time_ms = _policy->analytics()->
+                predict_object_copy_time_ms(bytes_to_copy, _during_cm);
+        const double young_other_time_ms = _policy->analytics()->
+                predict_young_other_time_ms(young_length);
+        const double pause_time_ms = _base_time_ms + copy_time_ms 
+                + young_other_time_ms;
         if (pause_time_ms > _target_pause_time_ms) {
             // end condition 2: prediction is over the target pause time
             return false;
         }
         const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
-        // When copying, we will likely need more bytes free than is live in the region.
-        // Add some safety margin to factor in the confidence of our guess, and the
-        // natural expected waste.
-        // (100.0 / G1ConfidencePercent) is a scale factor that expresses the uncertainty
-        // of the calculation: the lower the confidence, the more headroom.
-        // (100 + TargetPLABWastePct) represents the increase in expected bytes during
-        // copying due to anticipated waste in the PLABs.
         const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
         const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
         if (expected_bytes_to_copy > free_bytes) {
@@ -238,3 +244,53 @@ class HeapRegionManager: public CHeapObj<mtGC> {
 };
 ```
 
+#### calculate_young_list_target_length 调用
+
+<details>
+
+```c++
+G1Policy::YoungTargetLengths G1Policy::young_list_target_lengths(size_t rs_length) const {
+    YoungTargetLengths result;
+    young_list_target_length =
+                        calculate_young_list_target_length(rs_length,
+                                                           base_min_length,
+                                                           desired_min_length,
+                                                           desired_max_length);
+    result.first = young_list_target_length;
+    return result;
+}
+```
+
+```c++
+uint G1Policy::update_young_list_target_length(size_t rs_length) {
+    YoungTargetLengths young_lengths = young_list_target_lengths(rs_length);
+    _young_list_target_length = young_lengths.first;
+    return young_lengths.second;
+}
+```
+
+```c++
+uint G1Policy::update_young_list_max_and_target_length(size_t rs_length) {
+    uint unbounded_target_length = update_young_list_target_length(rs_length);
+}
+```
+
+```c++
+uint G1Policy::update_young_list_max_and_target_length() {
+    return update_young_list_max_and_target_length(_analytics->predict_rs_length());
+}
+```
+
+```c++
+void G1Policy::record_collection_pause_end(double pause_time_ms, bool concurrent_operation_is_full_mark) {
+    size_t last_unrestrained_young_length = update_young_list_max_and_target_length();
+}
+```
+
+```c++
+void G1CollectedHeap::do_collection_pause_at_safepoint_helper(double target_pause_time_ms) {
+    policy()->record_collection_pause_end(pause_time_ms, concurrent_operation_is_full_mark);
+}
+```
+
+</details>
