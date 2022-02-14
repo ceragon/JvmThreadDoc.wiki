@@ -76,16 +76,16 @@
 [2022-01-25T19:24:14.026+0000][info][gc,cpu        ] GC(39) User=1.83s Sys=0.00s Real=0.17s
 ```
 
-| gc times    | eden num | survivor num | young gen num | old gen num | heap use num | free list num    | base_free_regions |
-|-------------|----------|--------------|---------------|-------------|--------------|------------------|-------------------|
-| 36(before)  | 1893     | 57           | 1950          | 64          | 2014         |                  |
-| 36(after)   | 1898     | 52           | 1950          | 65          | 2015         | 2438-52-65=2321  |
-| 37(before)  | 1898     | 52           | 1950          | 65          | 2015         | 2438-52-65=2321  | 2321-244=2087     |
-| 37(after)   | 80       | 41           | 121           | 65          | 186          | 2438-41-65=2332  | 2332-244=2088     |
-| 38(before)  | 80       | 41           | 121           | 65          | 186          |
-| 38(after)   | 1933     | 16           | 1949          | 111         | 2060         |
-| 39(before)  | 105      | 16           | 121           | 111         | 232          |
-| 39(after)   | 105      | 16           | 121           | 188         | 309          |
+| gc times    | eden num | min young num | survivor num | young gen num | old gen num | heap use num | free list num    | base_free_regions |
+|-------------|----------|---------------|--------------|---------------|-------------|--------------|------------------|-------------------|
+| 36(before)  | 1893     | 121-57=64     | 57           | 1950         | 64          | 2014         |                  |
+| 36(after)   | 1898     | 121-52=69     | 52           | 1950         | 65          | 2015         | 2438-52-65=2321  |
+| 37(before)  | 1898     | 121-52=69     | 52           | 1950         | 65          | 2015         | 2438-52-65=2321  | 2321-244=2087     |
+| 37(after)   | 80       | 121-41=80     | 41           | 121          | 65          | 186          | 2438-41-65=2332  | 2332-244=2088     |
+| 38(before)  | 80       | 121-41=80     | 41           | 121          | 65          | 186          |
+| 38(after)   | 1933     | 121-16=105    | 16           | 1949         | 111         | 2060         |
+| 39(before)  | 105      | 121-16=105    | 16           | 121          | 111         | 232          |
+| 39(after)   | 105      | 121-16=105    | 16           | 121          | 188         | 309          |
 
 
 
@@ -174,6 +174,7 @@ uint G1Policy::calculate_young_list_target_length(size_t rs_lengths,
 - safety_factor = (100 / 50) * (100 + 10) / 100 = 2.2
 - 需要 copy 的空间 >= 894
 
+#### min_young_length
 
 ```c++
 class G1YoungLengthPredictor {
@@ -181,7 +182,12 @@ class G1YoungLengthPredictor {
     const double _base_free_regions;
     const double _target_pause_time_ms;
     bool will_fit(uint young_length) const {
-        // 如果 young_length 是 121，那么 _base_free_regions 最大是 121 + 244 = 365
+        // young_length 在出问题的时刻是 80，因为 121-41=80
+        // _base_free_regions = available_free_regions - _reserve_regions
+        // available_free_regions = 2438 - 41 - 65 = 2332
+        // _reserve_regions = 244
+        // _base_free_regions = 2332 - 244 = 2088
+        // 80 >= 2088，所以是 false
         if (young_length >= _base_free_regions) {
             // end condition 1: not enough space for the young regions
             return false;
@@ -195,13 +201,68 @@ class G1YoungLengthPredictor {
                 predict_young_other_time_ms(young_length);
         const double pause_time_ms = _base_time_ms + copy_time_ms 
                 + young_other_time_ms;
+        // _target_pause_time_ms == 400
         if (pause_time_ms > _target_pause_time_ms) {
             // end condition 2: prediction is over the target pause time
             return false;
         }
+        // 2088 - 80 = 2008
         const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
+        // safety_factor = 2.2
+        const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
+        // 极端假设，所有 eden 区都会复制到 survivor 或者 old, 
+        // 那么 bytes_to_copy 最大 region 个数是 121 
+        // 即使 121 * 2.2 = 266.2，所以远远达不到 2008 这个水平
+        const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
+        if (expected_bytes_to_copy > free_bytes) {
+            // end condition 3: out-of-space
+            return false;
+        }
+        // success!
+        return true;
+    }
+};
+```
+
+#### max_young_length
+
+```c++
+class G1YoungLengthPredictor {
+    const double _base_time_ms;
+    const double _base_free_regions;
+    const double _target_pause_time_ms;
+    bool will_fit(uint young_length) const {
+        // young_length 在出问题之前的时刻是 80，因为 1950-52=1898
+        // _base_free_regions = available_free_regions - _reserve_regions
+        // available_free_regions = 2438 - 52 - 65 = 2321
+        // _reserve_regions = 244
+        // _base_free_regions = 2321 - 244 = 2077
+        // 1898 >= 2077，所以为假
+        if (young_length >= _base_free_regions) {
+            // end condition 1: not enough space for the young regions
+            return false;
+        }
+        const double accum_surv_rate = _policy->accum_yg_surv_rate_pred((int) young_length - 1);
+        // accum_surv_rate <= 81
+        const size_t bytes_to_copy = (size_t) (accum_surv_rate * 
+                (double) HeapRegion::GrainBytes);
+        const double copy_time_ms = _policy->analytics()->
+                predict_object_copy_time_ms(bytes_to_copy, _during_cm);
+        const double young_other_time_ms = _policy->analytics()->
+                predict_young_other_time_ms(young_length);
+        const double pause_time_ms = _base_time_ms + copy_time_ms 
+                + young_other_time_ms;
+        // _target_pause_time_ms == 400
+        if (pause_time_ms > _target_pause_time_ms) {
+            // end condition 2: prediction is over the target pause time
+            return false;
+        }
+        // (2077 - 1898) * 8Mb = 179 * 8Mb
+        const size_t free_bytes = (_base_free_regions - young_length) * HeapRegion::GrainBytes;
+        // safety_factor = 2.2
         const double safety_factor = (100.0 / G1ConfidencePercent) * (100 + TargetPLABWastePct) / 100.0;
         const size_t expected_bytes_to_copy = (size_t) (safety_factor * bytes_to_copy);
+        // expected_bytes_to_copy <= 179 * 8Mb / 2.2 = 81 * 8Mb
         if (expected_bytes_to_copy > free_bytes) {
             // end condition 3: out-of-space
             return false;
