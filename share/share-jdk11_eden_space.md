@@ -355,3 +355,61 @@ void G1CollectedHeap::do_collection_pause_at_safepoint_helper(double target_paus
 ```
 
 </details>
+
+## 解决思路
+
+### 日志配置
+
+```text
+-Xlog:gc*=info,gc+phases=debug:file=/usr/local/tomcat/logs/gc.log:time,tags,level
+```
+
+效果如下
+
+```text
+[2022-02-16T10:19:46.747+0800][info ][gc,start      ] GC(47) Pause Young (Normal) (G1 Evacuation Pause)
+[2022-02-16T10:19:46.747+0800][info ][gc,task       ] GC(47) Using 13 workers of 13 for evacuation
+[2022-02-16T10:19:46.811+0800][info ][gc,phases     ] GC(47)   Pre Evacuate Collection Set: 0.0ms
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)     Prepare TLABs: 0.0ms
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)     Choose Collection Set: 0.0ms
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)     Humongous Register: 0.0ms
+[2022-02-16T10:19:46.811+0800][info ][gc,phases     ] GC(47)   Evacuate Collection Set: 63.3ms
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)     Ext Root Scanning (ms):   Min:  0.0, Avg:  0.0, Max:  0.1, Diff:  0.1, Sum:  0.4, Workers: 13
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)     Update RS (ms):           Min:  0.6, Avg:  0.8, Max:  1.1, Diff:  0.5, Sum:  9.9, Workers: 13
+[2022-02-16T10:19:46.811+0800][debug][gc,phases     ] GC(47)       Processed Buffers:        Min: 1, Avg:  1.7, Max: 4, Diff: 3, Sum: 22, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Scanned Cards:            Min: 193, Avg: 255.5, Max: 364, Diff: 171, Sum: 3321, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Skipped Cards:            Min: 0, Avg:  0.0, Max: 0, Diff: 0, Sum: 0, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Scan RS (ms):             Min:  0.0, Avg:  0.0, Max:  0.0, Diff:  0.0, Sum:  0.1, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Scanned Cards:            Min: 0, Avg:  0.2, Max: 2, Diff: 2, Sum: 2, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Claimed Cards:            Min: 0, Avg:  0.2, Max: 2, Diff: 2, Sum: 2, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Skipped Cards:            Min: 0, Avg:  0.0, Max: 0, Diff: 0, Sum: 0, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Code Root Scanning (ms):  Min:  0.0, Avg:  0.0, Max:  0.0, Diff:  0.0, Sum:  0.0, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     AOT Root Scanning (ms):   skipped
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Object Copy (ms):         Min: 62.1, Avg: 62.4, Max: 62.5, Diff:  0.4, Sum: 811.4, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Termination (ms):         Min:  0.0, Avg:  0.0, Max:  0.0, Diff:  0.0, Sum:  0.3, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)       Termination Attempts:     Min: 45, Avg: 59.4, Max: 71, Diff: 26, Sum: 772, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     GC Worker Other (ms):     Min:  0.0, Avg:  0.0, Max:  0.0, Diff:  0.0, Sum:  0.1, Workers: 13
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     GC Worker Total (ms):     Min: 63.2, Avg: 63.2, Max: 63.3, Diff:  0.0, Sum: 822.2, Workers: 13
+[2022-02-16T10:19:46.812+0800][info ][gc,phases     ] GC(47)   Post Evacuate Collection Set: 0.6ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Code Roots Fixup: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Clear Card Table: 0.1ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Reference Processing: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Weak Processing: 0.2ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Merge Per-Thread State: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Code Roots Purge: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Redirty Cards: 0.1ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     DerivedPointerTable Update: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Free Collection Set: 0.1ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Humongous Reclaim: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Start New Collection Set: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Resize TLABs: 0.0ms
+[2022-02-16T10:19:46.812+0800][debug][gc,phases     ] GC(47)     Expand Heap After Collection: 0.0ms
+[2022-02-16T10:19:46.812+0800][info ][gc,phases     ] GC(47)   Other: 0.1ms
+[2022-02-16T10:19:46.812+0800][info ][gc,heap       ] GC(47) Eden regions: 125->0(101)
+[2022-02-16T10:19:46.812+0800][info ][gc,heap       ] GC(47) Survivor regions: 4->17(17)
+[2022-02-16T10:19:46.812+0800][info ][gc,heap       ] GC(47) Old regions: 114->162
+[2022-02-16T10:19:46.812+0800][info ][gc,heap       ] GC(47) Humongous regions: 95->57
+[2022-02-16T10:19:46.812+0800][info ][gc,metaspace  ] GC(47) Metaspace: 39200K->39200K(552960K)
+[2022-02-16T10:19:46.812+0800][info ][gc            ] GC(47) Pause Young (Normal) (G1 Evacuation Pause) 1352M->941M(2048M) 64.412ms
+[2022-02-16T10:19:46.812+0800][info ][gc,cpu        ] GC(47) User=0.81s Sys=0.00s Real=0.07s
+```

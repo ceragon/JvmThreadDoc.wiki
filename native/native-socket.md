@@ -460,8 +460,6 @@ Java_sun_nio_ch_PollSelectorImpl_poll(JNIEnv *env, jclass clazz,
 
 ## IO 多路复用 - epoll
 
-java 原生不支持 epoll，以下使用 Netty 的 epoll 实现进行列举
-
 ### epoll 初始化
 
 #### java 实现
