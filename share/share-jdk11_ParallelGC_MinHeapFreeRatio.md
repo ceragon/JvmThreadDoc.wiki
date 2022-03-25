@@ -9,6 +9,7 @@
 ```c++
 size_t PSAdaptiveSizePolicy::calculated_old_free_size_in_bytes() const {
     size_t free_size = (size_t)(_promo_size + avg_promoted()->padded_average());
+    // 老年代的空间占用
     size_t live = ParallelScavengeHeap::heap()->old_gen()->used_in_bytes();
     if (MinHeapFreeRatio != 0) {
         size_t min_free = calculate_free_based_on_live(live, MinHeapFreeRatio);
@@ -30,7 +31,8 @@ size_t PSAdaptiveSizePolicy::calculated_old_free_size_in_bytes() const {
 
 # 关于参数设置在 Jdk11 中不生效
 
-您提到了在 Jdk11 中，Min/MaxHeapFreeRatio 参数没有达到预期效果的问题。因为我需要您提供一些 GC 日志，请在 JVM参数中增加以下内容
+您提到了在 Jdk11 中，Min/MaxHeapFreeRatio 参数没有达到预期效果的问题。
+因为我需要您提供一些 GC 日志，请在 JVM参数中增加以下内容
 
 ```text
 -Xlog:gc*=info,gc+ergo=trace:file=/path/gc.log:time,level,tags
