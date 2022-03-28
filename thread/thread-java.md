@@ -232,5 +232,11 @@ static JNINativeMethod methods[] = {
 
 ```java
 public class Thread implements Runnable {
+    private ThreadGroup group;
+
+    public synchronized void start() {
+        group.add(this);
+        start0();
+    }
 }
 ```
