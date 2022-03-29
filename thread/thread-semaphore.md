@@ -80,6 +80,7 @@ int __new_sem_post (sem_t *sem) {
 //    while (!atomic_compare_exchange_weak_release (&isem->data, &d, d + 1));
     while (!__atomic_compare_exchange_n((&isem->data), (&d), (d + 1), 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
     // SEM_NWAITERS_SHIFT = 32，右移 32位。 如果 +1 成功，则判断高32 有没有值
+    // 如果条件成立，就会进入内核态去唤醒等待中的线程
     if ((d >> SEM_NWAITERS_SHIFT) > 0) {
         // 高32位有值，说明有人在等待，唤醒队列
         // 小端机器，SEM_VALUE_OFFSET = 0
@@ -107,9 +108,13 @@ void PosixSemaphore::wait() {
     do {
         ret = sem_wait(&_semaphore);
         // EINTR = 4
+        // ret == 0 表示成功。 ret == EAGAIN == 11，表示需要重试，但也是成功。
+        // 所以这里的判断条件要这么写
     } while (ret != 0 && errno == EINTR);
 }
 ```
+
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
 
 ```c++
 int __new_sem_wait (sem_t *sem) {
@@ -149,6 +154,8 @@ static int __new_sem_wait_fast (struct new_sem *sem, int definitive_result) {
 
 ### __new_sem_wait_slow64
 
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
+
 ```c++
 static int
 __attribute__ ((noinline))
@@ -162,17 +169,20 @@ __new_sem_wait_slow64 (struct new_sem *sem, clockid_t clockid,
     for (;;) {
         // SEM_VALUE_MASK = 0xFFFFFFFF，如果信号量为0
         if ((d & SEM_VALUE_MASK) == 0) {
-            // 进入等待状态
+            // 进入等待状态。 
+            // err = 0 表示获取到信号量， err = EAGAIN = 11 表示需要重试(当前值与目标值不一致)。
             err = do_futex_wait (sem, clockid, abstime);
+            // 遇到错误。超时 | | 栈溢出
             if (err == ETIMEDOUT || err == EINTR || err == EOVERFLOW) {
                 __set_errno (err);
                 err = -1;
                 /* Stop being registered as a waiter.  */
+                // 取消等待中的状态
                 atomic_fetch_add_relaxed (&sem->data,
                 -((uint64_t) 1 << SEM_NWAITERS_SHIFT));
                 break;
             }
-            // 由于被唤醒了，所以再次尝试从内存获取一下 data 值
+            // 由于被唤醒了，大概率是信号量不为0了，所以再次尝试从内存获取一下 data 值
             d = atomic_load_relaxed (&sem->data);
         } else {
             // 尝试获取一下锁，由于高32 + 1 和 低 32 + 1。所以通过参数3就可以还原回去。
@@ -184,15 +194,14 @@ __new_sem_wait_slow64 (struct new_sem *sem, clockid_t clockid,
             }
         }
     }
+    // 此操作会将高32位的等待获取信号量的个数 -1
     pthread_cleanup_pop (0);
     return err;
 }
 ```
 
 ```c++
-static void
-__sem_wait_cleanup (void *arg)
-{
+static void __sem_wait_cleanup (void *arg) {
     struct new_sem *sem = (struct new_sem *) arg;
     // SEM_NWAITERS_SHIFT = 32，就是将高32的值 -1
     atomic_fetch_add_relaxed (&sem->data, -((uint64_t) 1 << SEM_NWAITERS_SHIFT));
@@ -201,6 +210,8 @@ __sem_wait_cleanup (void *arg)
 
 ### do_futex_wait
 
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
+
 ```c++
 static int
 __attribute__ ((noinline))
@@ -208,6 +219,7 @@ do_futex_wait (struct new_sem *sem, clockid_t clockid,
 	       const struct __timespec64 *abstime)
 {
     int err;
+    // clockid = CLOCK_REALTIME， abstime = NULL
     err = __futex_abstimed_wait_cancelable64 (
       (unsigned int *) &sem->data + SEM_VALUE_OFFSET, 0,
       clockid, abstime,
@@ -215,6 +227,8 @@ do_futex_wait (struct new_sem *sem, clockid_t clockid,
     return err;
 }
 ```
+
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
 
 ```c++
 int
@@ -228,6 +242,8 @@ __futex_abstimed_wait_cancelable64 (unsigned int* futex_word,
 }
 ```
 
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
+
 ```c++
 static int
 __futex_abstimed_wait_common (unsigned int* futex_word,
@@ -237,8 +253,10 @@ __futex_abstimed_wait_common (unsigned int* futex_word,
 {
     int err;
     unsigned int clockbit;
+    // 由于 clockid == CLOCK_REALTIME，所以 clockbit = FUTEX_CLOCK_REALTIME 
     clockbit = (clockid == CLOCK_REALTIME) ? FUTEX_CLOCK_REALTIME : 0;
-    int op = __lll_private_flag (FUTEX_WAIT_BITSET | clockbit, private);
+//    int op = __lll_private_flag (FUTEX_WAIT_BITSET | clockbit, private);
+    int op = ((FUTEX_WAIT_BITSET | clockbit) | FUTEX_PRIVATE_FLAG) ^ (private);
     err = __futex_abstimed_wait_common64 (futex_word, expected, op, abstime,
 					private, cancel);
     switch (err)
@@ -262,6 +280,8 @@ __futex_abstimed_wait_common (unsigned int* futex_word,
 }
 ```
 
+- return: 0 表示获取到信号量， EAGAIN==11 表示需要重试(当前值与目标值不一致)。
+
 ```c++
 static int
 __futex_abstimed_wait_common64 (unsigned int* futex_word,
@@ -270,6 +290,8 @@ __futex_abstimed_wait_common64 (unsigned int* futex_word,
                                 int private, bool cancel)
 {
     if (cancel)
+        // cancel 为 true
+        // 发起一次linux 系统调用，系统函数是 futex_time64。且等待 futex_word 指向的值是 op
         return INTERNAL_SYSCALL_CANCEL (futex_time64, futex_word, op, expected,
 				    abstime, NULL /* Unused.  */,
 				    FUTEX_BITSET_MATCH_ANY);
