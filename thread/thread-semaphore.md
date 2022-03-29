@@ -93,7 +93,9 @@ int __new_sem_post (sem_t *sem) {
 ```c++
 static __always_inline void futex_wake (unsigned int* futex_word, int processes_to_wake, int private)
 {
-    int res = lll_futex_wake (futex_word, processes_to_wake, private);
+//    int res = lll_futex_wake (futex_word, processes_to_wake, private);
+//    int res = lll_futex_syscall (4, futex_word, __lll_private_flag (FUTEX_WAKE, private), processes_to_wake, 0);
+    int res = INTERNAL_SYSCALL (futex, 4, futex_word, __lll_private_flag (FUTEX_WAKE, private), processes_to_wake, 0);
     if (res >= 0)
         return;
     // 代码省略
