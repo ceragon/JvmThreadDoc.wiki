@@ -8,7 +8,7 @@ class Monitor : public CHeapObj<mtSynchronizer> {
     Thread * volatile _owner;
     ParkEvent * volatile _EntryList ;
     ParkEvent * volatile _OnDeck ;
-    volatile intptr_t _WaitLock [1] ;
+    volatile intptr_t _WaitLock [1] ; // _WaitSet 的锁
     ParkEvent * volatile  _WaitSet ;
     volatile bool     _snuck;
     char _name[MONITOR_NAME_LEN];
@@ -364,24 +364,7 @@ void Monitor::IUnlock(bool RelaxAssert) {
 }
 ```
 
-#### unpark
 
-```c++
-void os::PlatformEvent::unpark() {
-    // 将 _event 赋值为0，且返回 _event 旧值。如果旧值已经 >= 0，则无需唤醒
-    if (Atomic::xchg(1, &_event) >= 0) return;
-    // 线程加锁
-    int status = pthread_mutex_lock(_mutex);
-    // 获取等待者的数量
-    int anyWaiters = _nParked;
-    // 解锁
-    status = pthread_mutex_unlock(_mutex);
-    if (anyWaiters != 0) {
-        // 只要有等待者就唤醒等待者
-        status = pthread_cond_signal(_cond);
-    }
-}
-```
 
 ## wait&notify
 
@@ -443,44 +426,68 @@ int Monitor::IWait(Thread * Self, jlong timo) {
     //  或者，ParkEvent 中的第二组列表链接字段可能就足够了。一组用于 WaitSet，一组用于 EntryList。
     // 我们还可以将 ParkEvent 解构为“纯”事件，并添加一个新的不朽/TSM“ListElement”类来引用 ParkEvents。
     // 在这种情况下，我们可以在 WaitSet 上拥有一个 ListElement，在 EntryList 上拥有另一个，两者都指向同一个纯事件。
-    // TODO: 
+    
+    // 获取 _WaitLock，获取不到会陷入等待
     Thread::muxAcquire(_WaitLock, "wait:WaitLock:Add");
+    // ESelf = _MutexEvent。 _WaitSet 是当前的等待者
+    // 这两行代码的作用是，将当前等待者排到自己后面，将自己作为当前等待者
     ESelf->ListNext = _WaitSet;
     _WaitSet = ESelf;
+    // 释放 _WaitLock，唤醒最后一个进入等待的线程
     Thread::muxRelease(_WaitLock);
+    // 释放外层的锁，唤醒等待线程
     IUnlock(true);
     for (;;) {
+        // 已经收到了通知，退出
         if (ESelf->Notified) break;
+        // 进入等待，直到被唤醒
         int err = ParkCommon(ESelf, timo);
+        // 因为超时被唤醒的，直接退出
         if (err == OS_TIMEOUT) break;
     }
+    // 双屏障
     OrderAccess::fence();
+    // 自己在等待队列中吗
     int WasOnWaitSet = 0;
+    // 有可能是被超时唤醒的，所以 Notified 还会是 0
     if (ESelf->Notified == 0) {
+        // 再次获取 _WaitLock，但这次是从等待队列中移除
         Thread::muxAcquire(_WaitLock, "wait:WaitLock:remove");
+        // 再次确认没有受到通知
         if (ESelf->Notified == 0) {
+            // p ： 当前等待者
             ParkEvent * p = _WaitSet;
             ParkEvent * q = NULL;
+            // 从 _WaitSet 中通过遍历找到自身
             while (p != NULL && p != ESelf) {
                 q = p;
                 p = p->ListNext;
             }
+            // 说明自己当前处于等待的首位
             if (p == _WaitSet) {      // found at head
                 _WaitSet = p->ListNext;
             } else {                  // found in interior
+                // 通过这种方式，将自己从队列中移除
                 q->ListNext = p->ListNext;
             }
+            // 自己在等待队列中
             WasOnWaitSet = 1;
         }
+        // 释放 _WaitLock，并唤醒等待者
         Thread::muxRelease(_WaitLock);
     }
     if (WasOnWaitSet) {
+        // 在等待队列中就加锁
         ILock(Self);
     } else {
+        // 不在等待队列，说明自己是被其他线程唤醒的
         for (;;) {
+            // 如果自己刚好处于 _OnDeck 的位置，则尝试自旋加锁
             if (OrderAccess::load_acquire(&_OnDeck) == ESelf && TrySpin(Self)) break;
+            // 不成功就陷入等待 
             ParkCommon(ESelf, 0);
         }    
+        // 由于加锁成功，所以自己要从 _OnDeck 上离开
         _OnDeck = NULL;
     }
     return WasOnWaitSet != 0;
@@ -549,6 +556,42 @@ inline void OrderAccess::fence() {
     __asm__ volatile ("lock; addl $0,0(%%rsp)" : : : "cc", "memory");
     compiler_barrier();
 }
+```
+
+#### load_acquire 
+
+```c++
+template <typename T>
+inline T OrderAccess::load_acquire(const volatile T* p) {
+  return LoadImpl<T, PlatformOrderedLoad<sizeof(T), X_ACQUIRE> >()(p);
+}
+template<size_t byte_size, ScopedFenceType type>
+struct OrderAccess::PlatformOrderedLoad {
+  template <typename T>
+  T operator()(const volatile T* p) const {
+    return ordered_load<T, type>(p);
+  }
+};
+template <typename FieldType, ScopedFenceType FenceType>
+inline FieldType OrderAccess::ordered_load(const volatile FieldType* p) {
+  ScopedFence<FenceType> f((void*)p);
+  return Atomic::load(p);
+}
+template<typename T>
+inline T Atomic::load(const volatile T* dest) {
+  return LoadImpl<T, PlatformLoad<sizeof(T)> >()(dest);
+}
+template<typename T, typename PlatformOp>
+struct Atomic::LoadImpl<
+  T,
+  PlatformOp,
+  typename EnableIf<IsIntegral<T>::value || IsRegisteredEnum<T>::value || IsPointer<T>::value>::type>
+{
+  T operator()(T const volatile* dest) const {
+    // Forward to the platform handler for the size of T.
+    return PlatformOp()(dest);
+  }
+};
 ```
 
 ### Atomic

@@ -33,3 +33,22 @@ void os::PlatformEvent::park() {
     }
 }
 ```
+
+## unpark
+
+```c++
+void os::PlatformEvent::unpark() {
+    // 将 _event 赋值为0，且返回 _event 旧值。如果旧值已经 >= 0，则无需唤醒
+    if (Atomic::xchg(1, &_event) >= 0) return;
+    // 线程加锁
+    int status = pthread_mutex_lock(_mutex);
+    // 获取等待者的数量
+    int anyWaiters = _nParked;
+    // 解锁
+    status = pthread_mutex_unlock(_mutex);
+    if (anyWaiters != 0) {
+        // 只要有等待者就唤醒等待者
+        status = pthread_cond_signal(_cond);
+    }
+}
+```

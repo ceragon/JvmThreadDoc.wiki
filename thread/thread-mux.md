@@ -77,11 +77,40 @@ void Thread::muxAcquire(volatile intptr_t * Lock, const char * LockName) {
             // 将自己的 ParkEvent* 最低位置为1，并尝试替换 Lock
             if (Atomic::cmpxchg(intptr_t(Self) | LOCKBIT, Lock, w) == w) break;
         }
-        // 如果自己还在队列中，就陷入等待
+        // 如果自己还在队列中，就陷入等待。释放锁的线程负责把 OnList 置为 0
         while (Self->OnList != 0) {
             // 陷入等待，直到被唤醒
             Self->park();
         }
+    }
+}
+```
+
+## muxRelease
+
+```c++
+void Thread::muxRelease(volatile intptr_t *Lock) {
+    for (;;) {
+        // 期望 Lock 是 1，将 Lock 置为 0。返回 Lock 旧值
+        const intptr_t w = Atomic::cmpxchg((intptr_t) 0, Lock, LOCKBIT);
+        // 旧值 == 1，修改成功
+        if (w == LOCKBIT) return;
+        // 旧值不为1，则有线程在等待。获取等待线程的 ParkEvent*
+        ParkEvent *const List = (ParkEvent *) (w & ~LOCKBIT);
+        // 之所以这里获取的是 ListNext，是因为遵循的后到先得的原则，让先进入等待的线程继续等待
+        ParkEvent *const nxt = List->ListNext;
+        // 尝试把 Lock 置为下一个等待者的 ParkEvent
+        if (Atomic::cmpxchg(intptr_t(nxt), Lock, w) != w) {
+            // 操作失败，重试
+            continue;
+        }
+        // 本次的目的就是唤醒最后一个进入等待的等待者，所以将它的 OnList 标记为0
+        List->OnList = 0;
+        // 双屏障
+        OrderAccess::fence();
+        // 唤醒等待者
+        List->unpark();
+        return;
     }
 }
 ```
