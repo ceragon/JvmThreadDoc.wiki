@@ -24,13 +24,14 @@ class Monitor : public CHeapObj<mtSynchronizer> {
 - 具体来说，托管使我们免受竞争，即线程可能在锁持有者将外部锁放入 unlock() 快速路径后立即将自己排入 lock() 慢速路径。
 - Colocation 允许我们使用快速路径 unlock() 形式，该形式使用 A MEMBAR 而不是 CAS。
 - 在许多平台上，MEMBAR 的本地延迟低于 CAS。
-- 请参阅：+ http://blogs.sun.com/dave/entry/biased_locking_in_hotspot + http://blogs.sun.com/dave/resource/synchronization-public2.pdf 
-- 请注意，我们**不**使用单词撕裂经典的感觉。 
+- 请参阅：+ http://blogs.sun.com/dave/entry/biased_locking_in_hotspot
+    + http://blogs.sun.com/dave/resource/synchronization-public2.pdf
+- 请注意，我们**不**使用单词撕裂经典的感觉。
 - lock() 快速路径将 CAS 锁定字，而 unlock() 快速路径将存储到位于锁定字内的锁定字节中。
 - 我们依赖于我们所有的参考平台都具有连贯和原子字节访问的事实。
 - 更准确地说，字节存储以安全、健全和预期的方式对包含字节的全字的 CAS、ST 和 LD 进行互操作。
 - 如果您将 HotSpot 移植到不是这种情况的平台，那么您需要从以下位置更改 unlock() 快速路径：
-- STB;MEMBAR #storeload; 
+- STB;MEMBAR #storeload;
 - LDN 到密码的全字 CAS。
 
 ## lock&unlock
@@ -68,6 +69,7 @@ void Monitor::lock(Thread * Self) {
         // 当前是 java 线程
         // tbivm 用于记录当前线程的 PC 计数器的值
         ThreadBlockInVM tbivm((JavaThread *) Self);
+        // 尝试进入 _OnDeck，进入失败就等待，直到被唤醒。如果在 _OnDeck 还加锁失败，就再等待，直到被唤醒
         ILock(Self);
     } else {
         ILock(Self);
@@ -205,12 +207,17 @@ void Monitor::ILock(Thread * Self) {
     if (AcquireOrPush(ESelf)) goto Exeunt;
     // 加入编译器屏障，从内存中加载 _OnDeck 的值，只要值不是自己就循环
     while (OrderAccess::load_acquire(&_OnDeck) != ESelf) {
+        // 进入等待
         ParkCommon(ESelf, 0);
     }
+    // 说明自己在 _OnDeck 的位置了
     for (;;) {
+        // 再次自旋加锁
         if (TrySpin(Self)) break;
+        // 还是失败，再次等待
         ParkCommon(ESelf, 0);
     }
+    // 既然自己拿到了锁，则把 _OnDeck 让出来
     _OnDeck = NULL;
     goto Exeunt;
 }
@@ -248,6 +255,7 @@ inline int Monitor::AcquireOrPush(ParkEvent *ESelf) {
 static int ParkCommon(ParkEvent *ev, jlong timo) {
     int err = OS_OK;
     if (0 == timo) {
+        // 无超时等待
         ev->park();
     } else {
         err = ev->park(timo);
@@ -267,25 +275,272 @@ void os::PlatformEvent::park() {
     }
     if (v == 0) { // Do this the hard way by blocking ...
         // 旧值为0 才会进入
-        // 锁住线程唯一的 mutex
+        // 锁住线程的 mutex，status == 0 表示成功
         int status = pthread_mutex_lock(_mutex);
-        
+        // park 次数 + 1
         ++_nParked;
         while (_event < 0) {
-            // OS-level "spurious wakeups" are ignored
+            // 当前值只要小于 0 就会进入等待状态，直到收到 _cond 信号后被唤醒
             status = pthread_cond_wait(_cond, _mutex);
+            // 被唤醒的同时，还会把 _event 设置为1
         }
+        // 次数 - 1
         --_nParked;
-
+        // 只要被唤醒了 _event 就重置为 0
         _event = 0;
         // 解锁
         status = pthread_mutex_unlock(_mutex);
+        // 编译器 和 CPU 指令双屏障
         OrderAccess::fence();
     }
 }
 ```
 
+### unlock
+
+```c++
+void Monitor::unlock() {
+    // 释放锁
+    set_owner(NULL);
+    if (_snuck) {
+        // 如果锁是被强占的，则置为 false
+        _snuck = false;
+        return;
+    }
+    IUnlock(false);
+}
+```
+
+#### IUnlock
+
+```c++
+void Monitor::IUnlock(bool RelaxAssert) {
+    // 原子的将 _LockWord 的低8位设为0
+    OrderAccess::release_store(&_LockWord.Bytes[_LSBINDEX], jbyte(0));
+    // 指令屏障 + 编译器屏障。将此线程的所有修改刷新到CPU缓存，保证可见性。
+    OrderAccess::storeload();
+    // 获取当前 _OnDeck 的等待者
+    ParkEvent * const w = _OnDeck;
+    if (w != NULL) {
+        // 既然有等待者，且 ParkEvent 对应的最低位是0，则将 w 唤醒
+//        if ((UNS(w) & _LBIT) == 0) w->unpark();
+        if ((uintptr_t(w) & _LBIT) == 0) w->unpark();
+        return;
+    }
+    // 锁的当前值
+    intptr_t cxq = _LockWord.FullWord;
+    // cxq == 0或1 则为真 | _EntryList 为空则为真
+    if (((cxq & ~_LBIT) | UNS(_EntryList)) == 0) {
+        // 说明没人等待，或等待队列为空
+        return;
+    }
+    if (cxq & _LBIT) {
+        // 已经有线程获取到锁了，即便唤醒等待者也白搭
+        return;
+    }
+  Succession:
+    if (!Atomic::replace_if_null((ParkEvent*)_LBIT, &_OnDeck)) {
+        // _OnDeck 不为空，所以不管了
+        return;
+    }
+    // 如果 _OnDeck 为空，则把 1 置为 _OnDeck 的值
+    // List 为当前等待者
+    ParkEvent * List = _EntryList;
+    if (List != NULL) {
+        // 有人在等待，唤醒一个
+      WakeOne:
+        ParkEvent * const w = List;
+        _EntryList = w->ListNext;
+        // 将 w 放到 _OnDeck 上
+        OrderAccess::release_store(&_OnDeck, w);
+        // 双屏障
+        OrderAccess::storeload();
+        cxq = _LockWord.FullWord;
+        if (cxq & _LBIT) return;
+        w->unpark();
+        return;
+    }
+    cxq = _LockWord.FullWord;
+    if ((cxq & ~_LBIT) != 0) {
+        for (;;) {
+            if (cxq & _LBIT) goto Punt;
+            const intptr_t vfy = Atomic::cmpxchg(cxq & _LBIT, &_LockWord.FullWord, cxq);
+            if (vfy == cxq) break;
+            cxq = vfy;
+        }
+        _EntryList = List = (ParkEvent *)(cxq & ~_LBIT);
+        goto WakeOne;
+    }
+  Punt:  
+    _OnDeck = NULL;
+    OrderAccess::storeload();
+    cxq = _LockWord.FullWord;
+    if ((cxq & ~_LBIT) != 0 && (cxq & _LBIT) == 0) {
+        goto Succession;
+    }
+    return;
+}
+```
+
+#### unpark
+
+```c++
+void os::PlatformEvent::unpark() {
+    // 将 _event 赋值为0，且返回 _event 旧值。如果旧值已经 >= 0，则无需唤醒
+    if (Atomic::xchg(1, &_event) >= 0) return;
+    // 线程加锁
+    int status = pthread_mutex_lock(_mutex);
+    // 获取等待者的数量
+    int anyWaiters = _nParked;
+    // 解锁
+    status = pthread_mutex_unlock(_mutex);
+    if (anyWaiters != 0) {
+        // 只要有等待者就唤醒等待者
+        status = pthread_cond_signal(_cond);
+    }
+}
+```
+
 ## 通用方法
+
+### OrderAccess
+
+#### release_store
+
+- temp = *p
+- *p = v
+- v = temp
+
+```c++
+template <typename T, typename D>
+inline void OrderAccess::release_store(volatile D* p, T v) {
+  StoreImpl<T, D, PlatformOrderedStore<sizeof(D), RELEASE_X> >()(v, p);
+}
+
+template<size_t byte_size, ScopedFenceType type>
+struct OrderAccess::PlatformOrderedStore {
+  template <typename T>
+  void operator()(T v, volatile T* p) const {
+    ordered_store<T, type>(p, v);
+  }
+};
+
+template<>
+struct OrderAccess::PlatformOrderedStore<8, RELEASE_X_FENCE>
+{
+  template <typename T>
+  void operator()(T v, volatile T* p) const {
+      // 交换 (p), v 
+    __asm__ volatile (  "xchgq (%2), %0"
+                      : "=r" (v)
+                      : "0" (v), "r" (p)
+                      : "memory");
+  }
+};
+```
+
+#### storeload
+
+```c++
+inline void OrderAccess::storeload()  { fence();            }
+inline void OrderAccess::fence() {
+    // 原子地将立即数0添加到 rsp 寄存器寻址后的地址上。等于一个空操作，目的是为了禁止 CPU 指令在这里乱序执行。
+    __asm__ volatile ("lock; addl $0,0(%%rsp)" : : : "cc", "memory");
+    // 编译器屏障
+    compiler_barrier();
+}
+static inline void compiler_barrier() {
+  __asm__ volatile ("" : : : "memory");
+}
+```
+
+### Atomic
+
+#### xchg
+
+```c++
+template<typename T, typename D>
+inline D Atomic::xchg(T exchange_value, volatile D* dest, atomic_memory_order order) {
+  return XchgImpl<T, D>()(exchange_value, dest, order);
+}
+
+template<typename T>
+struct Atomic::XchgImpl<
+  T, T,
+  typename EnableIf<IsIntegral<T>::value || IsRegisteredEnum<T>::value>::type>
+{
+  T operator()(T exchange_value, T volatile* dest, atomic_memory_order order) const {
+    // Forward to the platform handler for the size of T.
+    return PlatformXchg<sizeof(T)>()(exchange_value, dest, order);
+  }
+};
+
+template<>
+template<typename T>
+inline T Atomic::PlatformXchg<8>::operator()(T exchange_value, T volatile* dest,
+                                             atomic_memory_order order) const {
+  STATIC_ASSERT(8 == sizeof(T));
+  // temp = *dest，*dest = exchange_value, exchange_value = temp
+  __asm__ __volatile__ ("xchgq (%2),%0"
+                        : "=r" (exchange_value)
+                        : "0" (exchange_value), "r" (dest)
+                        : "memory");
+  return exchange_value;
+}
+```
+
+#### replace_if_null
+
+```c++
+template<typename T, typename D>
+inline bool Atomic::replace_if_null(T* value, D* volatile* dest,
+                                    atomic_memory_order order) {
+  D* expected_null = NULL;
+  // 期望 *dest 的值是 NULL，然后替换为 value，此时返回真，反之为假
+  return expected_null == cmpxchg(value, dest, expected_null, order);
+}
+
+template<typename T, typename D, typename U>
+inline D Atomic::cmpxchg(T exchange_value,
+                         D volatile* dest,
+                         U compare_value,
+                         atomic_memory_order order) {
+  return CmpxchgImpl<T, D, U>()(exchange_value, dest, compare_value, order);
+}
+
+template<typename T>
+struct Atomic::CmpxchgImpl<
+  T, T, T,
+  typename EnableIf<IsIntegral<T>::value || IsRegisteredEnum<T>::value>::type>
+{
+  T operator()(T exchange_value, T volatile* dest, T compare_value,
+               atomic_memory_order order) const {
+    return PlatformCmpxchg<sizeof(T)>()(exchange_value,
+                                        dest,
+                                        compare_value,
+                                        order);
+  }
+};
+
+template<>
+template<typename T>
+inline T Atomic::PlatformCmpxchg<8>::operator()(T exchange_value,
+                                                T volatile* dest,
+                                                T compare_value,
+                                                atomic_memory_order /* order */) const {
+  STATIC_ASSERT(8 == sizeof(T));
+  // 比较并交换
+  // if (*dest == compare_value) { *dest = exchange_value; rax 保持不变 }
+  // if (*dest != compare_value) { rax = *dest; }
+  __asm__ __volatile__ ("lock cmpxchgq %1,(%3)"
+                        : "=a" (exchange_value)
+                        : "r" (exchange_value), "a" (compare_value), "r" (dest)
+                        : "cc", "memory");
+  // 返回 rax 寄存器的内容
+  return exchange_value;
+}
+```
+
 
 ### pthread_mutex_lock
 
