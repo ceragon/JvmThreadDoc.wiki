@@ -356,26 +356,38 @@ void Monitor::IUnlock(bool RelaxAssert) {
         // 双屏障
         OrderAccess::storeload();
         cxq = _LockWord.FullWord;
+        // 判断当前是否已经上锁了
         if (cxq & _LBIT) return;
+        // 没上锁就把 w 唤醒吧
         w->unpark();
         return;
     }
+    // 没有等待着
     cxq = _LockWord.FullWord;
+    // 但是有人等待
     if ((cxq & ~_LBIT) != 0) {
         for (;;) {
+            // 被上锁了
             if (cxq & _LBIT) goto Punt;
+            // _LockWord 是 cxq，则将 _LockWord 最低位置为1，并返回旧值
             const intptr_t vfy = Atomic::cmpxchg(cxq & _LBIT, &_LockWord.FullWord, cxq);
+            // 相等说明修改成功
             if (vfy == cxq) break;
+            // 重试
             cxq = vfy;
         }
+        // 获取到等待者，并将它唤醒
         _EntryList = List = (ParkEvent *)(cxq & ~_LBIT);
         goto WakeOne;
     }
   Punt:  
+    // 当前已经上锁了，或者没有人等待
     _OnDeck = NULL;
+    // 双屏障
     OrderAccess::storeload();
     cxq = _LockWord.FullWord;
     if ((cxq & ~_LBIT) != 0 && (cxq & _LBIT) == 0) {
+        // 有人在等待，且没有人上锁。
         goto Succession;
     }
     return;
@@ -398,6 +410,110 @@ void os::PlatformEvent::unpark() {
         // 只要有等待者就唤醒等待者
         status = pthread_cond_signal(_cond);
     }
+}
+```
+
+## wait&notify
+
+### wait
+
+```c++
+bool Monitor::wait(bool no_safepoint_check, long timeout,
+                   bool as_suspend_equivalent) {
+    Thread * const Self = Thread::current();
+    int wait_status;
+    set_owner(NULL);
+    if (no_safepoint_check) {
+        wait_status = IWait(Self, timeout);
+    } else {
+        JavaThread *jt = (JavaThread *)Self;
+        ThreadBlockInVM tbivm(jt);
+        OSThreadWaitState osts(Self->osthread(), false /* not Object.wait() */);
+        if (as_suspend_equivalent) {
+            jt->set_suspend_equivalent();
+        }
+        wait_status = IWait(Self, timeout);
+        if (as_suspend_equivalent && jt->handle_special_suspend_equivalent_condition()) {
+            IUnlock(true);
+            jt->java_suspend_self();
+            ILock(Self);
+        }
+    }
+    set_owner(Self);
+    return wait_status != 0;
+}
+```
+
+#### IWait
+
+```c++
+int Monitor::IWait(Thread * Self, jlong timo) {
+    // Phases:
+    // 1. 在 WaitSet 上将 Self 加入队列 - 目前在前面
+    // 2. unlock - 放下外层的锁
+    // 3. 等待通知或超时
+    // 4. lock - reentry - reacquire 外层锁
+    ParkEvent * const ESelf = Self->_MutexEvent;
+    ESelf->Notified = 0;
+    // _event = 0
+    ESelf->reset();
+    // 双屏障
+    OrderAccess::fence();
+    // 将自身添加到 WaitSet
+    //  理想情况下，只有外锁的持有者会操纵 WaitSet——也就是说，外锁会隐式地保护 WaitSet。
+    // 但是如果 wait() 中的线程遇到超时，它将需要在成为锁的所有者之前从 WaitSet 中取出自己。
+    // 我们需要出队，因为作为线程代理的 ParkEvent 不能同时驻留在 WaitSet 和 EntryList|cxq 上。
+    // 也就是说，WaitSet 上的线程不能允许竞争锁，直到它设法将其 ParkEvent 与 WaitSet 解除链接。
+    // 因此需要WaitLock。 WaitLock 上的争用是最小的。
+    //  另一种可行的方法是将另一个 ParkEvent，“WaitEvent”添加到线程类。 
+    // WaitSet 将由WaitEvents 组成。只有外部锁的所有者会操纵 WaitSet。
+    // 然后，wait() 中的线程可以竞争外部锁，然后，如果有必要，只有在获得外部锁之后，才能将自己与 WaitSet 断开链接。
+    // 更准确地说，不会有 WaitLock。 wait() 中的线程会将其 WaitEvent 排入 WaitSet 队列；释放外锁；
+    // 等待通知或超时；重新获得内锁；然后，如果需要，将自身与 WaitSet 取消链接。
+    //  或者，ParkEvent 中的第二组列表链接字段可能就足够了。一组用于 WaitSet，一组用于 EntryList。
+    // 我们还可以将 ParkEvent 解构为“纯”事件，并添加一个新的不朽/TSM“ListElement”类来引用 ParkEvents。
+    // 在这种情况下，我们可以在 WaitSet 上拥有一个 ListElement，在 EntryList 上拥有另一个，两者都指向同一个纯事件。
+    // TODO: 
+    Thread::muxAcquire(_WaitLock, "wait:WaitLock:Add");
+    ESelf->ListNext = _WaitSet;
+    _WaitSet = ESelf;
+    Thread::muxRelease(_WaitLock);
+    IUnlock(true);
+    for (;;) {
+        if (ESelf->Notified) break;
+        int err = ParkCommon(ESelf, timo);
+        if (err == OS_TIMEOUT) break;
+    }
+    OrderAccess::fence();
+    int WasOnWaitSet = 0;
+    if (ESelf->Notified == 0) {
+        Thread::muxAcquire(_WaitLock, "wait:WaitLock:remove");
+        if (ESelf->Notified == 0) {
+            ParkEvent * p = _WaitSet;
+            ParkEvent * q = NULL;
+            while (p != NULL && p != ESelf) {
+                q = p;
+                p = p->ListNext;
+            }
+            if (p == _WaitSet) {      // found at head
+                _WaitSet = p->ListNext;
+            } else {                  // found in interior
+                q->ListNext = p->ListNext;
+            }
+            WasOnWaitSet = 1;
+        }
+        Thread::muxRelease(_WaitLock);
+    }
+    if (WasOnWaitSet) {
+        ILock(Self);
+    } else {
+        for (;;) {
+            if (OrderAccess::load_acquire(&_OnDeck) == ESelf && TrySpin(Self)) break;
+            ParkCommon(ESelf, 0);
+        }    
+        _OnDeck = NULL;
+    }
+    return WasOnWaitSet != 0;
 }
 ```
 
@@ -451,6 +567,17 @@ inline void OrderAccess::fence() {
 }
 static inline void compiler_barrier() {
   __asm__ volatile ("" : : : "memory");
+}
+```
+
+#### fence
+
+双屏障
+
+```c++
+inline void OrderAccess::fence() {
+    __asm__ volatile ("lock; addl $0,0(%%rsp)" : : : "cc", "memory");
+    compiler_barrier();
 }
 ```
 
@@ -540,7 +667,6 @@ inline T Atomic::PlatformCmpxchg<8>::operator()(T exchange_value,
   return exchange_value;
 }
 ```
-
 
 ### pthread_mutex_lock
 
