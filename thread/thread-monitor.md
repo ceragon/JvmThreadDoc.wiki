@@ -636,21 +636,7 @@ inline FieldType OrderAccess::ordered_load(const volatile FieldType* p) {
   ScopedFence<FenceType> f((void*)p);
   return Atomic::load(p);
 }
-template<typename T>
-inline T Atomic::load(const volatile T* dest) {
-  return LoadImpl<T, PlatformLoad<sizeof(T)> >()(dest);
-}
-template<typename T, typename PlatformOp>
-struct Atomic::LoadImpl<
-  T,
-  PlatformOp,
-  typename EnableIf<IsIntegral<T>::value || IsRegisteredEnum<T>::value || IsPointer<T>::value>::type>
-{
-  T operator()(T const volatile* dest) const {
-    // Forward to the platform handler for the size of T.
-    return PlatformOp()(dest);
-  }
-};
+
 ```
 
 ### Atomic
@@ -738,4 +724,23 @@ inline T Atomic::PlatformCmpxchg<8>::operator()(T exchange_value,
   // 返回 rax 寄存器的内容
   return exchange_value;
 }
+```
+
+#### load
+
+在 linux_x86 下，就是直接返回 *dest 指针的内容
+
+```c++
+template<typename T>
+inline T Atomic::load(const volatile T* dest) {
+  return LoadImpl<T, PlatformLoad<sizeof(T)> >()(dest);
+}
+template<size_t byte_size>
+struct Atomic::PlatformLoad {
+  template<typename T>
+  T operator()(T const volatile* dest) const {
+    STATIC_ASSERT(sizeof(T) <= sizeof(void*)); // wide atomics need specialization
+    return *dest;
+  }
+};
 ```
