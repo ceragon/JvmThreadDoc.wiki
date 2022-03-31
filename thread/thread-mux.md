@@ -1,5 +1,7 @@
 # Thread mux
 
+对于 Thread 的 _MuxEvent 进行 acquire 和 release
+
 ## Thread 相关锁
 
 ```c++

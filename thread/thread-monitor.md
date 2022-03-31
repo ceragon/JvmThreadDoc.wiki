@@ -1,5 +1,12 @@
 # monitor
 
+## 关系
+
+两种用法。而且 wait 和 notify 无法单独使用。
+
+- 线程1：lock -> unlock | 线程2： lock -> unlock
+- 线程1：lock -> wait -> unlock | 线程2: lock -> notify/notifyAll -> unlock
+
 ## 结构体
 
 ```c++
@@ -364,11 +371,13 @@ void Monitor::IUnlock(bool RelaxAssert) {
 }
 ```
 
-
-
 ## wait&notify
 
 ### wait
+
+wait 方法会在两个地方陷入等待状态。
+1. 获取 _WaitLock 时陷入等待。
+2. 成功获取了 _WaitLock，等待被 notify 唤醒。
 
 ```c++
 bool Monitor::wait(bool no_safepoint_check, long timeout,
@@ -427,29 +436,35 @@ int Monitor::IWait(Thread * Self, jlong timo) {
     // 我们还可以将 ParkEvent 解构为“纯”事件，并添加一个新的不朽/TSM“ListElement”类来引用 ParkEvents。
     // 在这种情况下，我们可以在 WaitSet 上拥有一个 ListElement，在 EntryList 上拥有另一个，两者都指向同一个纯事件。
     
-    // 获取 _WaitLock，获取不到会陷入等待
+    // 将 Thread 的 _MuxEvent 置入 _WaitLock 即可加锁成功
     Thread::muxAcquire(_WaitLock, "wait:WaitLock:Add");
     // ESelf = _MutexEvent。 _WaitSet 是当前的等待者
     // 这两行代码的作用是，将当前等待者排到自己后面，将自己作为当前等待者
     ESelf->ListNext = _WaitSet;
     _WaitSet = ESelf;
-    // 释放 _WaitLock，唤醒最后一个进入等待的线程
+    // 尝试将 _WaitLock 从1置为0，成功则释放 _MuxEvent 成功
+    // 失败则唤醒下一个等待者(调用 _MuxEvent.unpark)，并选择一个新的等待者
     Thread::muxRelease(_WaitLock);
-    // 释放外层的锁，唤醒等待线程
+    // 释放外层的锁，如果有等待者，调用  _MutexEvent.unpark()
+    // 这里必须释放，否则 Notify 的线程会 lock 等待
     IUnlock(true);
     for (;;) {
         // 已经收到了通知，退出
         if (ESelf->Notified) break;
-        // 进入等待，直到被唤醒
+        // 进入等待，直到被唤醒。调用的是 _MutexEvent.park()
+        // 注意：这里有三个情况被唤醒。
+        // 1. timo 超时
+        // 2. 有一个不调用 wait 的线程获取了锁，然后释放了锁，此时把 Self 唤醒
+        // 3. 有一个 notify 的线程获取了锁，调用完 notify 后，释放了锁，此时把 Self 唤醒
         int err = ParkCommon(ESelf, timo);
-        // 因为超时被唤醒的，直接退出
+        // 如果是情况1 和 情况3，都会跳出循环。而情况2会重新 Park
         if (err == OS_TIMEOUT) break;
     }
     // 双屏障
     OrderAccess::fence();
     // 自己在等待队列中吗
     int WasOnWaitSet = 0;
-    // 有可能是被超时唤醒的，所以 Notified 还会是 0
+    // 如果是超时唤醒的，Notified 还会是 0
     if (ESelf->Notified == 0) {
         // 再次获取 _WaitLock，但这次是从等待队列中移除
         Thread::muxAcquire(_WaitLock, "wait:WaitLock:remove");
@@ -470,27 +485,71 @@ int Monitor::IWait(Thread * Self, jlong timo) {
                 // 通过这种方式，将自己从队列中移除
                 q->ListNext = p->ListNext;
             }
-            // 自己在等待队列中
+            // 自己是在等待队列中被唤醒的，说白了就是超时且没有notify 被唤醒的
             WasOnWaitSet = 1;
         }
         // 释放 _WaitLock，并唤醒等待者
         Thread::muxRelease(_WaitLock);
     }
     if (WasOnWaitSet) {
-        // 在等待队列中就加锁
+        // 这里可以理解为，调用了 wait(time) 方法，在 time 到时间后就走到了这里
         ILock(Self);
     } else {
-        // 不在等待队列，说明自己是被其他线程唤醒的
+        // 不在等待队列，说明自己是被其他线程调用 notify 后唤醒的。
         for (;;) {
-            // 如果自己刚好处于 _OnDeck 的位置，则尝试自旋加锁
+            // 如果自己刚好处于 _OnDeck 的位置，则尝试自旋加锁，对 _LockWord 加锁
             if (OrderAccess::load_acquire(&_OnDeck) == ESelf && TrySpin(Self)) break;
-            // 不成功就陷入等待 
+            // 不成功就陷入等待，调用的是 _MutexEvent.park()
             ParkCommon(ESelf, 0);
-        }    
+        }
         // 由于加锁成功，所以自己要从 _OnDeck 上离开
         _OnDeck = NULL;
     }
     return WasOnWaitSet != 0;
+}
+```
+
+### notify
+
+notify 主要作用就是设置 _WaitSet 的唤醒标记
+
+```c++
+bool Monitor::notify() {
+    // 没有等待者，无需唤醒
+    if (_WaitSet == NULL) return true;
+    // 因为下面涉及修改 _WaitSet，所以先加锁。
+    Thread::muxAcquire(_WaitLock, "notify:WaitLock");
+    // _WaitSet 对应的是 _MutexEvent，所以 nfy 是 _MutexEvent
+    ParkEvent * nfy = _WaitSet;
+    // double check
+    if (nfy != NULL) {
+        // nfy->ListNext 其实是前一个等待者（看wait方法就知道了）
+        // 将 nfy->ListNext 作为下一个唤醒者
+        _WaitSet = nfy->ListNext;
+        for (;;) {
+            const intptr_t v = _LockWord.FullWord;
+            // (v & ~_LBIT) 表示当前等待者
+            nfy->ListNext = (ParkEvent *)(v & ~_LBIT);
+            // 这一步的目的是帮 nfy 获取锁。
+            if (Atomic::cmpxchg(intptr_t(nfy)|_LBIT, &_LockWord.FullWord, v) == v) break;
+        }
+        // 双屏障
+        OrderAccess::fence();
+        // 唤醒标记
+        nfy->Notified = 1;
+    }
+    // 已经唤醒了一个等待者，由于Acquire 用的是 _MuxEvent，所以如果有等待者，调用的是 _MuxEvent.unpark()
+    Thread::muxRelease(_WaitLock);
+    return true;
+}
+```
+
+### notifyAll
+
+```c++
+bool Monitor::notify_all() {
+    while (_WaitSet != NULL) notify();
+    return true;
 }
 ```
 
@@ -558,7 +617,7 @@ inline void OrderAccess::fence() {
 }
 ```
 
-#### load_acquire 
+#### load_acquire
 
 ```c++
 template <typename T>
@@ -678,15 +737,5 @@ inline T Atomic::PlatformCmpxchg<8>::operator()(T exchange_value,
                         : "cc", "memory");
   // 返回 rax 寄存器的内容
   return exchange_value;
-}
-```
-
-### pthread_mutex_lock
-
-```c
-int
-PTHREAD_MUTEX_LOCK (pthread_mutex_t *mutex)
-{
-    
 }
 ```
