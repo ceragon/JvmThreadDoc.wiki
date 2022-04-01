@@ -225,32 +225,3 @@ public class LockSupport {
     }
 }
 ```
-
-#### jvm_park
-
-```c++
-UNSAFE_ENTRY(void, Unsafe_Park(JNIEnv *env, jobject unsafe, jboolean isAbsolute, jlong time)) {
-  HOTSPOT_THREAD_PARK_BEGIN((uintptr_t) thread->parker(), (int) isAbsolute, time);
-  // --------------------------------------------------
-  EventThreadPark event;
-
-  JavaThreadParkedState jtps(thread, time != 0);
-  // ============================
-  thread->parker()->park(isAbsolute != 0, time);
-  // ============================
-  if (event.should_commit()) {
-    const oop obj = thread->current_park_blocker();
-    if (time == 0) {
-      post_thread_park_event(&event, obj, min_jlong, min_jlong);
-    } else {
-      if (isAbsolute != 0) {
-        post_thread_park_event(&event, obj, min_jlong, time);
-      } else {
-        post_thread_park_event(&event, obj, time, min_jlong);
-      }
-    }
-  }
-  // --------------------------------------------------
-  HOTSPOT_THREAD_PARK_END((uintptr_t) thread->parker());
-} UNSAFE_END
-```
