@@ -280,6 +280,7 @@ public class Thread implements Runnable {
                 }
             }
         }
+        // 唤醒线程的一切 park() 状态
         interrupt0();
     }
     private native void interrupt0();
