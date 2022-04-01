@@ -115,6 +115,7 @@ public abstract class AbstractQueuedSynchronizer {
                     // 如果 p 的状态恰好是 SIGNAL 则执行
                     interrupted |= parkAndCheckInterrupt();
                 }
+                // 如果上面的 if 条件没有进入，可能是
             }
         } catch (Throwable t) {
             cancelAcquire(node);
@@ -131,6 +132,7 @@ public abstract class AbstractQueuedSynchronizer {
     private static boolean shouldParkAfterFailedAcquire(Node pred, Node node) {
         int ws = pred.waitStatus;
         if (ws == Node.SIGNAL) {
+            // 说明前面的节点还在等待信号，还轮不到自己执行
             return true;
         }
         // CANCELLED =  1. 只有取消状态 > 1
@@ -153,7 +155,9 @@ public abstract class AbstractQueuedSynchronizer {
     }
 
     private final boolean parkAndCheckInterrupt() {
+        // 阻塞线程
         LockSupport.park(this);
+        // 被唤醒了。可能是被 release 唤醒，也可能是被 interrupt 唤醒
         return Thread.interrupted();
     }
 }
@@ -218,8 +222,9 @@ public class LockSupport {
     // blocker 对应的是 AQS 对象本身。方法的作用是让当前线程休眠
     public static void park(Object blocker) {
         Thread t = Thread.currentThread();
-        // == t.setParkBlocker(blocker);
+        // == t.setParkBlocker(blocker); blocker 的主要作用是给 jfr 提供数据。
         setBlocker(t, blocker);
+        // false 表示后面的时间不是绝对值，0L 表示不超时
         U.park(false, 0L);
         setBlocker(t, null);
     }
