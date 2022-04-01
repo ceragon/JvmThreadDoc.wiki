@@ -34,9 +34,16 @@ public abstract class AbstractQueuedSynchronizer {
     public final void acquire(int arg) {
         // - 尝试请求 arg 个信号量
         // - 添加到等待队列
+        // - 尝试获取信号量，获取不到就会 park，之后等待被唤醒。
+        // - 无论是什么原因被唤醒，都会重试获取信号量。
+        // - 如果获取锁之前曾经被中断过，则进行
         if (!tryAcquire(arg) &&
                 acquireQueued(addWaiter(Node.EXCLUSIVE), arg))
             selfInterrupt();
+    }
+
+    static void selfInterrupt() {
+        Thread.currentThread().interrupt();
     }
 }
 ```
@@ -115,7 +122,7 @@ public abstract class AbstractQueuedSynchronizer {
                     // 如果 p 的状态恰好是 SIGNAL 则执行
                     interrupted |= parkAndCheckInterrupt();
                 }
-                // 如果上面的 if 条件没有进入，可能是
+                // 只要 prev 不是 SIGNAL 状态，都会重试
             }
         } catch (Throwable t) {
             cancelAcquire(node);
@@ -135,7 +142,7 @@ public abstract class AbstractQueuedSynchronizer {
             // 说明前面的节点还在等待信号，还轮不到自己执行
             return true;
         }
-        // CANCELLED =  1. 只有取消状态 > 1
+        // CANCELLED =  1. 只有取消状态 > 0
         if (ws > 0) {
             // 说明 pred 应该要从等待队列移除
             do {
@@ -146,11 +153,12 @@ public abstract class AbstractQueuedSynchronizer {
                 // 另外，由于是循环链表，所以 pred 总有可能会指向 node，而node 的状态必然是 CANCELLED 状态
             } while (pred.waitStatus > 0);
             pred.next = node;
+            // 既然前面有节点被移除了，可以再尝试一下是否能成功获取信号量
         } else {
             // 如果 pred 当前状态 <= 0，则尝试设为 SIGNAL 状态。
             pred.compareAndSetWaitStatus(ws, Node.SIGNAL);
+            // 由于只尝试了一次 cas 操作，所以有可能设置不成功。所以也会重试一下
         }
-        // 只要状态不是 SIGNAL 就返回失败
         return false;
     }
 
@@ -164,6 +172,12 @@ public abstract class AbstractQueuedSynchronizer {
 ```
 
 </details>
+
+### selfInterrupt
+
+```java
+
+```
 
 ## 通用方法
 
@@ -212,6 +226,7 @@ static final class Node {
 public class LockSupport {
     private static final Unsafe U = Unsafe.getUnsafe();
     private static final long PARKBLOCKER = U.objectFieldOffset(Thread.class, "parkBlocker");
+
     private static void setBlocker(Thread t, Object arg) {
         // 等价于 t.setParkBlocker(arg);
         // 由于 Thread 类的 parkBlocker 成员是 volatile 修饰的，然儿这里不想让编译器产生一个写屏障影响性能,所以就用了 unsafe 的方式调用。
@@ -228,5 +243,45 @@ public class LockSupport {
         U.park(false, 0L);
         setBlocker(t, null);
     }
+}
+```
+
+### Thread 方法
+
+#### interrupted
+
+```java
+public
+class Thread implements Runnable {
+    public static boolean interrupted() {
+        return currentThread().isInterrupted(true);
+    }
+
+    private native boolean isInterrupted(boolean ClearInterrupted);
+}
+```
+
+#### interrupt
+
+```java
+public class Thread implements Runnable {
+    private volatile Interruptible blocker;
+    private final Object blockerLock = new Object();
+    public void interrupt() {
+        if (this != Thread.currentThread()) {
+            checkAccess();
+            synchronized (blockerLock) {
+                // 目前看不出来在哪里赋值的
+                Interruptible b = blocker;
+                if (b != null) {
+                    interrupt0();  // set interrupt status
+                    b.interrupt(this);
+                    return;
+                }
+            }
+        }
+        interrupt0();
+    }
+    private native void interrupt0();
 }
 ```
