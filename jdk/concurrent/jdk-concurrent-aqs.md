@@ -43,6 +43,8 @@ public abstract class AbstractQueuedSynchronizer {
 
 ### addWaiter
 
+<details>
+
 ```java
 
 public abstract class AbstractQueuedSynchronizer {
@@ -81,7 +83,11 @@ public abstract class AbstractQueuedSynchronizer {
 }
 ```
 
+</details>
+
 ### acquireQueued
+
+<details>
 
 ```java
 
@@ -93,15 +99,22 @@ public abstract class AbstractQueuedSynchronizer {
                 // 等同于 p = node.prev();
                 final Node p = node.predecessor();
                 if (p == head && tryAcquire(arg)) {
-                    // 之所以这么判断，是因为 head 就是当前最活跃的节点。
-                    // 如果自己前面就是最活跃的节点，那么就尝试获取 arg 个信号量
-                    // 如果信号量获取成功，则完全可以将自己作为最活跃的节点。
+                    // 之所以这么判断，是因为 head 就是当前头节点。
+                    // 如果自己前面就是头节点，那么就尝试获取 arg 个信号量
+                    // 如果信号量获取成功，则完全可以将自己作为头节点。
                     setHead(node);
+                    // 这里的意思是，p 是上一个拿到信号量的节点，node 是当前拿到信号量的节点。
+                    // 只需要记录最后一个拿到信号量的节点即可。
                     p.next = null; // help GC
                     return interrupted;
                 }
-                if (shouldParkAfterFailedAcquire(p, node))
+                // 走到这里有两种可能：
+                // 1. 还没轮到自己获取信号量
+                // 2. 信号量不够用
+                if (shouldParkAfterFailedAcquire(p, node)) {
+                    // 如果 p 的状态恰好是 SIGNAL 则执行
                     interrupted |= parkAndCheckInterrupt();
+                }
             }
         } catch (Throwable t) {
             cancelAcquire(node);
@@ -110,8 +123,43 @@ public abstract class AbstractQueuedSynchronizer {
             throw t;
         }
     }
+
+    // 检查并更新未能获取的节点的状态。
+    // 如果线程应该阻塞，则返回 true。
+    // 这是所有采集循环中的主要信号控制。
+    // 要求 pred == node.prev。
+    private static boolean shouldParkAfterFailedAcquire(Node pred, Node node) {
+        int ws = pred.waitStatus;
+        if (ws == Node.SIGNAL) {
+            return true;
+        }
+        // CANCELLED =  1. 只有取消状态 > 1
+        if (ws > 0) {
+            // 说明 pred 应该要从等待队列移除
+            do {
+                // A -> B -> C。 B 是 pred， C 是node
+                // 执行后， A -> C。 也就是把 B 移除了。
+                node.prev = pred = pred.prev;
+                // 现在的 pred 是 A。意思是看下 A 是否也需要移除
+                // 另外，由于是循环链表，所以 pred 总有可能会指向 node，而node 的状态必然是 CANCELLED 状态
+            } while (pred.waitStatus > 0);
+            pred.next = node;
+        } else {
+            // 如果 pred 当前状态 <= 0，则尝试设为 SIGNAL 状态。
+            pred.compareAndSetWaitStatus(ws, Node.SIGNAL);
+        }
+        // 只要状态不是 SIGNAL 就返回失败
+        return false;
+    }
+
+    private final boolean parkAndCheckInterrupt() {
+        LockSupport.park(this);
+        return Thread.interrupted();
+    }
 }
 ```
+
+</details>
 
 ## 通用方法
 
@@ -132,11 +180,11 @@ public abstract class AbstractQueuedSynchronizer {
 
 ### node 方法
 
-#### 
-
 ```java
 
 static final class Node {
+    volatile int waitStatus;
+
     final Node predecessor() {
         Node p = prev;
         if (p == null)
@@ -144,5 +192,65 @@ static final class Node {
         else
             return p;
     }
+
+    final boolean compareAndSetWaitStatus(int expect, int update) {
+        // 等同于 waitStatus.cas(expect, update);
+        return WAITSTATUS.compareAndSet(this, expect, update);
+    }
 }
+```
+
+### LockSupport
+
+#### park
+
+```java
+public class LockSupport {
+    private static final Unsafe U = Unsafe.getUnsafe();
+    private static final long PARKBLOCKER = U.objectFieldOffset(Thread.class, "parkBlocker");
+    private static void setBlocker(Thread t, Object arg) {
+        // 等价于 t.setParkBlocker(arg);
+        // 由于 Thread 类的 parkBlocker 成员是 volatile 修饰的，然儿这里不想让编译器产生一个写屏障影响性能,所以就用了 unsafe 的方式调用。
+        // volatile Object parkBlocker;
+        U.putObject(t, PARKBLOCKER, arg);
+    }
+
+    // blocker 对应的是 AQS 对象本身。方法的作用是让当前线程休眠
+    public static void park(Object blocker) {
+        Thread t = Thread.currentThread();
+        // == t.setParkBlocker(blocker);
+        setBlocker(t, blocker);
+        U.park(false, 0L);
+        setBlocker(t, null);
+    }
+}
+```
+
+#### jvm_park
+
+```c++
+UNSAFE_ENTRY(void, Unsafe_Park(JNIEnv *env, jobject unsafe, jboolean isAbsolute, jlong time)) {
+  HOTSPOT_THREAD_PARK_BEGIN((uintptr_t) thread->parker(), (int) isAbsolute, time);
+  // --------------------------------------------------
+  EventThreadPark event;
+
+  JavaThreadParkedState jtps(thread, time != 0);
+  // ============================
+  thread->parker()->park(isAbsolute != 0, time);
+  // ============================
+  if (event.should_commit()) {
+    const oop obj = thread->current_park_blocker();
+    if (time == 0) {
+      post_thread_park_event(&event, obj, min_jlong, min_jlong);
+    } else {
+      if (isAbsolute != 0) {
+        post_thread_park_event(&event, obj, min_jlong, time);
+      } else {
+        post_thread_park_event(&event, obj, time, min_jlong);
+      }
+    }
+  }
+  // --------------------------------------------------
+  HOTSPOT_THREAD_PARK_END((uintptr_t) thread->parker());
+} UNSAFE_END
 ```
