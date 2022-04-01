@@ -121,10 +121,29 @@ UNSAFE_ENTRY(void, Unsafe_Unpark(JNIEnv *env, jobject unsafe, jobject jthread)) 
         p = thr->parker();
       }
     }
-  } // ThreadsListHandle is destroyed here.
   if (p != NULL) {
-    HOTSPOT_THREAD_UNPARK((uintptr_t) p);
-    p->unpark();
+      // 看不出来作用是啥
+      HOTSPOT_THREAD_UNPARK((uintptr_t) p);
+      // 调用 parker 的 unpark 方法
+      p->unpark();
   }
 } UNSAFE_END
+```
+
+```c++
+void Parker::unpark() {
+    // 对线程互斥量加锁
+    int status = pthread_mutex_lock(_mutex);
+    const int s = _counter;
+    // 因为加锁了，所以可以直接改为1
+    _counter = 1;
+    int index = _cur_index;
+    // 释放线程互斥量
+    status = pthread_mutex_unlock(_mutex);
+    if (s < 1 && index != -1) {
+        // 旧值为0，说明线程正在 park, 需要唤醒。 
+        // index 对应的是等待的条件的索引，是在park时赋值的
+        status = pthread_cond_signal(&_cond[index]);
+    }
+}
 ```
