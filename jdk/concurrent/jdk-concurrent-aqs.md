@@ -246,6 +246,23 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
 }
 ```
 
+## acquire & release 总结
+
+### 情况一
+
+count = 1，A(1) -> B(1)
+
+| state       | count | head | tail | queue                       | 备注                      |
+|-------------|-------|------|------|-----------------------------|-------------------------|
+| init        | 1     | null | null |                             |                         |
+| A acquire 1 | 0     | null | null |                             |                         |
+| B acquire 1 | 0     | B    | B    | B(S)<->B(S)                 |                         |
+| B  park     | 0     | B    | B    | B(S)<->B(S)                 |                         |
+| A release 1 | 1     | B    | B    | B(S)<->B(S)                 |                         |
+| A unpark B  | 1     | B    | B    | B(0)<->B(0)                 | B 的 next 还是 B，所以 A 唤醒 B |
+| B acquire 1 | 0     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
+| B release 1 | 1     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
+
 ## 通用方法
 
 ### compareAndSetTail
