@@ -132,6 +132,12 @@ public abstract class AbstractQueuedSynchronizer {
         }
     }
 
+    private void setHead(Node node) {
+        head = node;
+        node.thread = null;
+        node.prev = null;
+    }
+
     // 检查并更新未能获取的节点的状态。
     // 如果线程应该阻塞，则返回 true。
     // 这是所有采集循环中的主要信号控制。
@@ -173,10 +179,71 @@ public abstract class AbstractQueuedSynchronizer {
 
 </details>
 
-### selfInterrupt
+## release
 
 ```java
+public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchronizer
+        implements java.io.Serializable {
+    public final boolean release(int arg) {
+        if (tryRelease(arg)) {
+            Node h = head;
+            // 友情提醒：head 可能是 release 的调用者。。。。。
+            //  - head 是本人：既然 head 是本人，那么 head 的 next 就是下一个等待获取信号量的线程
+            //  - head 是他人：所以下面的判断主要就是判断他人的状态。
+            // 节点的 waitStatus 不为0，说明节点可能处于 SIGNAL(-1) 状态，也就是等待唤醒。或者 CANCELED(1)
+            if (h != null && h.waitStatus != 0) {
+                unparkSuccessor(h);
+            }
+            // 如果 h 已经获取到了信号量，就不管了。反正 h 早晚也会释放信号量
+            return true;
+        }
+        return false;
+    }
+}
+```
 
+### unparkSuccessor
+
+```java
+public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchronizer
+        implements java.io.Serializable {
+    private void unparkSuccessor(Node node) {
+        // 期望 node 的状态是 SIGNAL(-1)
+        int ws = node.waitStatus;
+        // 探讨 node 是谁的问题：
+        //  - 是本人：那么 waitStatus 不出意外是 0。 
+        //  - 是他人：之所以本人会从 head 的位置离开，只可能是他人正常获取到了信号量。
+        //          这里 < 0 的判定目前感觉是一种修正策略
+        if (ws < 0) {
+            // ws 可能处于 SIGNAL(-1) 状态
+            // 尝试 cas 将 ws 变为0
+            node.compareAndSetWaitStatus(ws, 0);
+        }
+        // 这里继续探讨 node 是谁的问题
+        //  - 是本人：既然是本人，唤醒 next 也就是下一个等待者无可厚非。
+        //  - 是他人：上面解释过了，他人必然也拿到信号量了，所以没有必要唤醒 node，所以更加应该唤醒 node.next
+        // 后续节点
+        Node s = node.next;
+        // CANCELED(1) s 可能被 cancel 了。
+        // 准备唤醒下一个等待者，结果这个人不存在，或者状态是 CANCELED(1)
+        if (s == null || s.waitStatus > 0) {
+            // help gc
+            s = null;
+            // 逐步分析, p 是尾部
+            // p != node && p != null 这可以转化成 p != null && p != node
+            // p 如果等于空，就表示队列是空的，因为 p 是队尾。
+            // p 如果等于 node，而 node 是 head，也就是判断一下队列是否只有 p 这一个节点
+            // p 的 waitStatus <= 0，说明这个节点的状态正常
+            // p = p.prev ： p 是队尾，p.prev 是队尾的前一个节点。
+            // 翻译一下：就是从队尾开始往前遍历，找一个最靠前的状态正常的节点，然后将其唤醒
+            for (Node p = tail; p != node && p != null; p = p.prev)
+                if (p.waitStatus <= 0)
+                    s = p;
+        }
+        if (s != null)
+            LockSupport.unpark(s.thread);
+    }
+}
 ```
 
 ## 通用方法
@@ -267,6 +334,7 @@ class Thread implements Runnable {
 public class Thread implements Runnable {
     private volatile Interruptible blocker;
     private final Object blockerLock = new Object();
+
     public void interrupt() {
         if (this != Thread.currentThread()) {
             checkAccess();
@@ -283,6 +351,7 @@ public class Thread implements Runnable {
         // 唤醒线程的一切 park() 状态
         interrupt0();
     }
+
     private native void interrupt0();
 }
 ```
