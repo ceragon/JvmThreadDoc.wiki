@@ -287,6 +287,7 @@ public abstract class AbstractQueuedSynchronizer {
                 final Node p = node.predecessor();
                 // 上一个节点就是头节点
                 if (p == head) {
+                    // r 是扣除 arg 后剩余信号量
                     int r = tryAcquireShared(arg);
                     if (r >= 0) {
                         // 信号量获取成功
@@ -311,23 +312,87 @@ public abstract class AbstractQueuedSynchronizer {
 
 ### setHeadAndPropagate
 
+<details>
+
 ```java
 public abstract class AbstractQueuedSynchronizer {
-
+    // ci此方法是获取信号量成功后调用，
     private void setHeadAndPropagate(Node node, int propagate) {
         Node h = head;
+        // 按照惯例，获取信号量成功后将自己作为头节点
         setHead(node);
-        if (propagate > 0 || h == null || h.waitStatus < 0 ||
-                (h = head) == null || h.waitStatus < 0) {
+
+        if (propagate > 0 ||  // 还有未使用的信号量
+                h == null ||  // 没有可用信号量，但是头节点也不存在
+                h.waitStatus < 0 ||  // 没有可用信号量，头结点也不为空，但是头节点在等待信号量
+                (h = head) == null || h.waitStatus < 0) { // 没有可用信号量，头结点也不为空，头结点已获取信号量或被取消
+            // 一言以蔽之，self 都能运行，那么 等待 SIGNAL 的 head 也许也能运行。
             Node s = node.next;
-            if (s == null || s.isShared())
+            if (s == null || s.isShared()) {
+                // 如果 node 后面没有节点了，或者是共享节点，就尝试唤醒一下
+                // 为啥是本次唤醒？因为也许 head 能获取到信号量，
+                // 甚至有可能让 next 获取到信号量
                 doReleaseShared();
+            }
         }
     }
 }
 ```
 
+</details>
+
+## releaseShared
+
+```java
+public abstract class AbstractQueuedSynchronizer {
+    public final boolean releaseShared(int arg) {
+        if (tryReleaseShared(arg)) {
+            // 信号量释放成功
+            doReleaseShared();
+            return true;
+        }
+        return false;
+    }
+
+    private void doReleaseShared() {
+        for (; ; ) {
+            Node h = head;
+            if (h != null && h != tail) {
+                // 只要队列中不止一个元素就进来
+                int ws = h.waitStatus;
+                // head 有两种情况：
+                //  - 是自身：由于自身已经拿到信号量，且已经释放了，状态只能是 0
+                //  - 是他人：通常只有当获取到信号量后，才能把自己放到 head 位
+                if (ws == Node.SIGNAL) {
+                    // A -> B，A 获得了信号量，B 等待获取。
+                    // 此时 B 就是 Head，且 B 的 waitStatus 就是 SIGNAL
+                    if (!h.compareAndSetWaitStatus(Node.SIGNAL, 0)) {
+                        // 没能把 head 的状态改回来
+                        continue;            // loop to recheck cases
+                    }
+                    // 如果此时没有 C 出现，那么由于 B Next 为空，所以唤醒的是B
+                    // 假设 C 出现了，确实会把 C 唤醒。但是早晚也会把 B 唤醒
+                    unparkSuccessor(h);
+                } else if (ws == 0 &&
+                        !h.compareAndSetWaitStatus(0, Node.PROPAGATE)) {
+                    // head 已经拿到信号量了，设为 PROPAGATE 是为了跳过头节点的检查
+                    continue;                // loop on failed CAS
+                }
+            }
+            if (h == head)                   // loop if head changed
+                break;
+        }
+    }
+}
+```
+
+## acquireShared & releaseShared
+
+
+
 ## 通用方法
+
+<details>
 
 ### compareAndSetTail
 
@@ -436,3 +501,5 @@ public class Thread implements Runnable {
     private native void interrupt0();
 }
 ```
+
+</details>
