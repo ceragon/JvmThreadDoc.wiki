@@ -263,6 +263,70 @@ count = 1，A 请求 1 信号量, B 请求 1 信号量
 | B acquire 1 | 0     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
 | B release 1 | 1     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
 
+## acquireShared
+
+```java
+
+public abstract class AbstractQueuedSynchronizer {
+    public final void acquireShared(int arg) {
+        if (tryAcquireShared(arg) < 0) {
+            // 信号量不足
+            doAcquireShared(arg);
+        }
+        // 获取成功
+    }
+
+    private void doAcquireShared(int arg) {
+        // SHARED = new Node();
+        // node.nextWaiter = Node.SHARED;
+        final Node node = addWaiter(Node.SHARED);
+        boolean interrupted = false;
+        try {
+            for (; ; ) {
+                // 上一个节点
+                final Node p = node.predecessor();
+                // 上一个节点就是头节点
+                if (p == head) {
+                    int r = tryAcquireShared(arg);
+                    if (r >= 0) {
+                        // 信号量获取成功
+                        setHeadAndPropagate(node, r);
+                        p.next = null; // help GC
+                        return;
+                    }
+                }
+                if (shouldParkAfterFailedAcquire(p, node))
+                    interrupted |= parkAndCheckInterrupt();
+            }
+        } catch (Throwable t) {
+            cancelAcquire(node);
+            throw t;
+        } finally {
+            if (interrupted)
+                selfInterrupt();
+        }
+    }
+}
+```
+
+### setHeadAndPropagate
+
+```java
+public abstract class AbstractQueuedSynchronizer {
+
+    private void setHeadAndPropagate(Node node, int propagate) {
+        Node h = head;
+        setHead(node);
+        if (propagate > 0 || h == null || h.waitStatus < 0 ||
+                (h = head) == null || h.waitStatus < 0) {
+            Node s = node.next;
+            if (s == null || s.isShared())
+                doReleaseShared();
+        }
+    }
+}
+```
+
 ## 通用方法
 
 ### compareAndSetTail
