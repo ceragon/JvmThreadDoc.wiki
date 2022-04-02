@@ -250,7 +250,7 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
 
 ### 情况一
 
-count = 1，A(1) -> B(1)
+count = 1，A 请求 1 信号量, B 请求 1 信号量
 
 | state       | count | head | tail | queue                       | 备注                      |
 |-------------|-------|------|------|-----------------------------|-------------------------|
