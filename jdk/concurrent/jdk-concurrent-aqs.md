@@ -5,6 +5,7 @@
 ```java
 public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchronizer
         implements java.io.Serializable {
+    // 双向不循环链表
     private transient volatile Node head;
     private transient volatile Node tail;
     private volatile int state;
@@ -55,7 +56,9 @@ public abstract class AbstractQueuedSynchronizer {
 ```java
 
 public abstract class AbstractQueuedSynchronizer {
-    // 该方法保证一定可以将自己放到队尾
+    // 请注意该方法唯一的 return 位置。
+    // 只有原子的将自己放到队尾才会返回。
+    // 该方法存在一个竟态条件 tail 的值
     private Node addWaiter(Node mode) {
         Node node = new Node(mode);
         for (; ; ) {
@@ -64,9 +67,10 @@ public abstract class AbstractQueuedSynchronizer {
             if (oldTail != null) {
                 // 说明有人在等待
                 // 等同于 node.setPrev(oldTail)，之所以不直接set，因为 prev 变量是 volatile
-                // 此时也不急切的要保证可见性，ps: 换成 AtomicReference 就自带 lazySet 方法了
+                // 由于下一行指令本身就涉及编译器和内存双屏障，所以这里就相当于省掉了一次屏障.
+                // ps: 换成 AtomicReference 就自带 lazySet 方法了
                 node.setPrevRelaxed(oldTail);
-                // cas 地将自己放到 tail 后面
+                // cas 地将自己作为 tail
                 if (compareAndSetTail(oldTail, node)) {
                     // 既然自己成了 tail，就把自己加到 旧的 tail 后面
                     oldTail.next = node;
@@ -79,9 +83,10 @@ public abstract class AbstractQueuedSynchronizer {
         }
     }
 
-    /**
-     * 所谓的初始化，就是将自己同时作为 head 和 tail
-     */
+    // 所谓的初始化，就是将 head 和 tail 设置为空节点。
+    // 也可以认为head 和 tail 各有一个哨兵。
+    // 哨兵无法 park 和 unpark，因为有关联线程。
+    // 哨兵初始 waitStatus 是 0
     private final void initializeSyncQueue() {
         Node h;
         if (HEAD.compareAndSet(this, null, (h = new Node())))
@@ -105,19 +110,22 @@ public abstract class AbstractQueuedSynchronizer {
             for (; ; ) {
                 // 等同于 p = node.prev();
                 final Node p = node.predecessor();
+                // 时刻要注意一点，head 有可能是哨兵。
+                // 如果 head 不是哨兵，则一定是一个获取到信号量的节点。
+                // 判定 p==head 不会存在多线程问题，理由是只有一个节点的 prev 会是 head 节点。
+                // 因为从后往前遍历不会存在多线程问题, addWaiter 方法可以保证这一点
                 if (p == head && tryAcquire(arg)) {
-                    // 之所以这么判断，是因为 head 就是当前头节点。
-                    // 如果自己前面就是头节点，那么就尝试获取 arg 个信号量
                     // 如果信号量获取成功，则完全可以将自己作为头节点。
+                    // - head 是哨兵，替换掉哨兵无可厚非
+                    // - head 是其他获取到信号量的线程。它都已经获取到信号了，也可以被替换掉了。
                     setHead(node);
-                    // 这里的意思是，p 是上一个拿到信号量的节点，node 是当前拿到信号量的节点。
-                    // 只需要记录最后一个拿到信号量的节点即可。
+                    // 旧的 head 节点已经没用了。
                     p.next = null; // help GC
                     return interrupted;
                 }
                 // 走到这里有两种可能：
-                // 1. 还没轮到自己获取信号量
-                // 2. 信号量不够用
+                // 1. 还没轮到自己获取信号量，node.prev 不是 head
+                // 2. 信号量不够用。tryAcquire 失败
                 if (shouldParkAfterFailedAcquire(p, node)) {
                     // 如果 p 的状态恰好是 SIGNAL 则执行
                     interrupted |= parkAndCheckInterrupt();
@@ -189,7 +197,8 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
             Node h = head;
             // 友情提醒：head 可能是 release 的调用者。。。。。
             //  - head 是本人：既然 head 是本人，那么 head 的 next 就是下一个等待获取信号量的线程
-            //  - head 是他人：所以下面的判断主要就是判断他人的状态。
+            //  - head 是哨兵：哨兵的状态可能是 SIGNAL，也可能是 0
+            //  - head 是他人：所以下面的判断主要就是判断他人（包括哨兵）的状态。
             // 节点的 waitStatus 不为0，说明节点可能处于 SIGNAL(-1) 状态，也就是等待唤醒。或者 CANCELED(1)
             if (h != null && h.waitStatus != 0) {
                 unparkSuccessor(h);
@@ -212,6 +221,7 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
         int ws = node.waitStatus;
         // 探讨 node 是谁的问题：
         //  - 是本人：那么 waitStatus 不出意外是 0。 
+        //  - 是哨兵：哨兵的状态可能是，也可能是 SIGNAL
         //  - 是他人：之所以本人会从 head 的位置离开，只可能是他人正常获取到了信号量。
         //          这里 < 0 的判定目前感觉是一种修正策略
         if (ws < 0) {
@@ -221,7 +231,8 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
         }
         // 这里继续探讨 node 是谁的问题
         //  - 是本人：既然是本人，唤醒 next 也就是下一个等待者无可厚非。
-        //  - 是他人：上面解释过了，他人必然也拿到信号量了，所以没有必要唤醒 node，所以更加应该唤醒 node.next
+        //  - 是哨兵：哨兵不管，唤醒的只能是 next，哨兵没必要唤醒。 
+        //  - 是他人：上面解释过了，他人必然也拿到信号量了，所以没有必要唤醒,所以更加应该唤醒 node.next
         // 后续节点
         Node s = node.next;
         // CANCELED(1) s 可能被 cancel 了。
@@ -252,16 +263,16 @@ public abstract class AbstractQueuedSynchronizer extends AbstractOwnableSynchron
 
 count = 1，A 请求 1 信号量, B 请求 1 信号量
 
-| state       | count | head | tail | queue                       | 备注                      |
-|-------------|-------|------|------|-----------------------------|-------------------------|
-| init        | 1     | null | null |                             |                         |
-| A acquire 1 | 0     | null | null |                             |                         |
-| B acquire 1 | 0     | B    | B    | B(S)<->B(S)                 |                         |
-| B  park     | 0     | B    | B    | B(S)<->B(S)                 |                         |
-| A release 1 | 1     | B    | B    | B(S)<->B(S)                 |                         |
-| A unpark B  | 1     | B    | B    | B(0)<->B(0)                 | B 的 next 还是 B，所以 A 唤醒 B |
-| B acquire 1 | 0     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
-| B release 1 | 1     | B    | B    | B(0)<- B(0) ; B(0)-> null   |                         |
+| state       | count | head  | tail | queue                         | 备注                      |
+|-------------|-------|-------|------|-------------------------------|-------------------------|
+| init        | 1     | null  | null |                               |                         |
+| A acquire 1 | 0     | null  | null |                               |                         |
+| B acquire 1 | 0     | None  | None | None(0) <-> None(0)           |                         |
+| B  park     | 0     | None  | B    | None(S)<->B(S)                |                         |
+| A release 1 | 1     | None  | B    | None(S)<->B(S)                |                         |
+| A unpark B  | 1     | None  | B    | None(S)<->B(0)                | B 的 next 还是 B，所以 A 唤醒 B |
+| B acquire 1 | 0     | B     | B    | B(0)<-> B(0) ; None(0)-> null |                         |
+| B release 1 | 1     | B     | B    | B(0)<- B(0) ; B(0)-> null     |                         |
 
 ## acquireShared
 
@@ -285,19 +296,27 @@ public abstract class AbstractQueuedSynchronizer {
             for (; ; ) {
                 // 上一个节点
                 final Node p = node.predecessor();
-                // 上一个节点就是头节点
+                // head 可能是哨兵，也可能是获得信号量的节点 
                 if (p == head) {
                     // r 是扣除 arg 后剩余信号量
                     int r = tryAcquireShared(arg);
                     if (r >= 0) {
-                        // 信号量获取成功
+                        // 信号量获取成功, 将自己作为 head 节点
+                        // 这里非常像是循环唤醒。以 None -> A -> B -> C 为例。
+                        // A 被唤醒，获取了信号量，那么就会调用唤醒函数把 head.next 唤醒，也就是 B。
+                        // 如果 B 被A唤醒了，会以同理唤醒 C。知道无法唤醒位置。
                         setHeadAndPropagate(node, r);
                         p.next = null; // help GC
                         return;
                     }
                 }
-                if (shouldParkAfterFailedAcquire(p, node))
+                // 只要自己不是 head —> next 节点，就会直接 park
+                if (shouldParkAfterFailedAcquire(p, node)) {
+                    // 如果头节点是哨兵，而自己有没有获得信号量，所以 park
+                    // 如果前一个不是头结点，也需要 park.
+                    // 因为会有 head + 1 节点来保证吧自己唤醒
                     interrupted |= parkAndCheckInterrupt();
+                }
             }
         } catch (Throwable t) {
             cancelAcquire(node);
@@ -316,22 +335,22 @@ public abstract class AbstractQueuedSynchronizer {
 
 ```java
 public abstract class AbstractQueuedSynchronizer {
-    // ci此方法是获取信号量成功后调用，
+    // 此方法是获取信号量成功后调用，
     private void setHeadAndPropagate(Node node, int propagate) {
         Node h = head;
         // 按照惯例，获取信号量成功后将自己作为头节点
+        // head 原本是哨兵：既然是哨兵，就需要顶掉哨兵，自己当头节点
+        // head 是获取了信号量的节点：既然前一个 head 已经拿到信号量了，也会顶掉，因为不再用了
         setHead(node);
 
         if (propagate > 0 ||  // 还有未使用的信号量
-                h == null ||  // 没有可用信号量，但是头节点也不存在
+                h == null ||  // 没有可用信号量，但是头节点也不存在。虽然不太理解为啥头结点会不存在
                 h.waitStatus < 0 ||  // 没有可用信号量，头结点也不为空，但是头节点在等待信号量
                 (h = head) == null || h.waitStatus < 0) { // 没有可用信号量，头结点也不为空，头结点已获取信号量或被取消
-            // 一言以蔽之，self 都能运行，那么 等待 SIGNAL 的 head 也许也能运行。
             Node s = node.next;
             if (s == null || s.isShared()) {
                 // 如果 node 后面没有节点了，或者是共享节点，就尝试唤醒一下
-                // 为啥是本次唤醒？因为也许 head 能获取到信号量，
-                // 甚至有可能让 next 获取到信号量
+                // 为何 s == null 还需要唤醒???
                 doReleaseShared();
             }
         }
@@ -387,8 +406,6 @@ public abstract class AbstractQueuedSynchronizer {
 ```
 
 ## acquireShared & releaseShared
-
-
 
 ## 通用方法
 
