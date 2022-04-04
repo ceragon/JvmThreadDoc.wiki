@@ -350,7 +350,7 @@ public abstract class AbstractQueuedSynchronizer {
             Node s = node.next;
             if (s == null || s.isShared()) {
                 // 如果 node 后面没有节点了，或者是共享节点，就尝试唤醒一下
-                // 为何 s == null 还需要唤醒???
+                // 为何 s == null 还需要唤醒??? 
                 doReleaseShared();
             }
         }
@@ -381,20 +381,20 @@ public abstract class AbstractQueuedSynchronizer {
                 int ws = h.waitStatus;
                 // head 有两种情况：
                 //  - 是自身：由于自身已经拿到信号量，且已经释放了，状态只能是 0
-                //  - 是他人：通常只有当获取到信号量后，才能把自己放到 head 位
+                //  - 是哨兵：因为只有哨兵作为头节点时，waitStatus 才是 SIGNAL
+                //  - 是它人：它人此时也获得了相应的信号量
                 if (ws == Node.SIGNAL) {
-                    // A -> B，A 获得了信号量，B 等待获取。
-                    // 此时 B 就是 Head，且 B 的 waitStatus 就是 SIGNAL
+                    // 其实只有哨兵作为 head 节点时，ws 才是 SIGNAL
                     if (!h.compareAndSetWaitStatus(Node.SIGNAL, 0)) {
                         // 没能把 head 的状态改回来
                         continue;            // loop to recheck cases
                     }
-                    // 如果此时没有 C 出现，那么由于 B Next 为空，所以唤醒的是B
-                    // 假设 C 出现了，确实会把 C 唤醒。但是早晚也会把 B 唤醒
+                    // unpark 的主要作用就是唤醒 h.next
+                    // 由于 head 要么是已获得信号量节点，要么是哨兵，所以只能唤醒 next
                     unparkSuccessor(h);
                 } else if (ws == 0 &&
                         !h.compareAndSetWaitStatus(0, Node.PROPAGATE)) {
-                    // head 已经拿到信号量了，设为 PROPAGATE 是为了跳过头节点的检查
+                    // head 已经拿到信号量了，或者是哨兵，设为 PROPAGATE 是为了跳过头节点的检查
                     continue;                // loop on failed CAS
                 }
             }
