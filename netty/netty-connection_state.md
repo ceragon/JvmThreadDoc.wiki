@@ -1,4 +1,4 @@
-# netty new connection
+# netty connection 状态
 
 ## 监听新的连接
 
@@ -478,3 +478,143 @@ public final class EchoServer {
     }
 }
 ```
+
+## 连接被动关闭
+
+```java
+public final class NioEventLoop extends SingleThreadEventLoop {
+    private void processSelectedKey(SelectionKey k, AbstractNioChannel ch) {
+        final AbstractNioChannel.NioUnsafe unsafe = ch.unsafe();
+        int readyOps = k.readyOps();
+        if ((readyOps & (SelectionKey.OP_READ | SelectionKey.OP_ACCEPT)) != 0 || readyOps == 0) {
+            unsafe.read();
+        }
+    }
+}
+```
+
+```java
+protected class NioByteUnsafe extends AbstractNioUnsafe {
+    @Override
+    public final void read() {
+        final ChannelPipeline pipeline = pipeline();
+        ByteBuf byteBuf = null;
+        boolean close = false;
+        try {
+            byteBuf = allocHandle.allocate(allocator);
+            allocHandle.lastBytesRead(doReadBytes(byteBuf));
+            if (allocHandle.lastBytesRead() <= 0) {
+                close = allocHandle.lastBytesRead() < 0;
+            }
+            if (close) {
+                // 正常被动关闭
+                closeOnRead(pipeline);
+            }
+        } catch (Throwable t) {
+            // 异常被动关闭
+            handleReadException(pipeline, byteBuf, t, close, allocHandle);
+        }
+    }
+}
+```
+
+```java
+public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
+    @Override
+    protected int doReadBytes(ByteBuf byteBuf) throws Exception {
+        final RecvByteBufAllocator.Handle allocHandle = unsafe().recvBufAllocHandle();
+        allocHandle.attemptedBytesRead(byteBuf.writableBytes());
+        return byteBuf.writeBytes(javaChannel(), allocHandle.attemptedBytesRead());
+    }
+}
+```
+
+```java
+public abstract class AbstractByteBuf extends ByteBuf {
+    int writerIndex;
+
+    @Override
+    public int writeBytes(ScatteringByteChannel in, int length) throws IOException {
+        int writtenBytes = setBytes(writerIndex, in, length);
+        if (writtenBytes > 0) {
+            writerIndex += writtenBytes;
+        }
+        return writtenBytes;
+    }
+}
+```
+
+```java
+abstract class PooledByteBuf<T> extends AbstractReferenceCountedByteBuf {
+    @Override
+    public final int setBytes(int index, ScatteringByteChannel in, int length) throws IOException {
+        return in.read(internalNioBuffer(index, length));
+    }
+}
+```
+
+```java
+class SocketChannelImpl extends SocketChannel implements SelChImpl {
+    private final ReentrantLock readLock = new ReentrantLock();
+
+    @Override
+    public int read(ByteBuffer buf) throws IOException {
+        int n = 0;
+        readLock.lock();
+        n = IOUtil.read(fd, buf, -1, nd);
+        readLock.unlock();
+        return IOStatus.normalize(n);
+    }
+}
+```
+
+```java
+public class IOUtil {
+    static int read(FileDescriptor fd, ByteBuffer dst, long position,
+                    NativeDispatcher nd) throws IOException {
+        return read(fd, dst, position, false, -1, nd);
+    }
+
+    static int read(FileDescriptor fd, ByteBuffer dst, long position,
+                    boolean directIO, int alignment, NativeDispatcher nd) throws IOException {
+        if (dst instanceof DirectBuffer)
+            return readIntoNativeBuffer(fd, dst, position, directIO, alignment, nd);
+    }
+
+    private static int readIntoNativeBuffer(FileDescriptor fd, ByteBuffer bb,
+                                            long position, boolean directIO,
+                                            int alignment, NativeDispatcher nd) throws IOException {
+        int pos = bb.position();
+        int lim = bb.limit();
+        int rem = (pos <= lim ? lim - pos : 0);
+        if (position != -1) {
+        } else {
+            n = nd.read(fd, ((DirectBuffer) bb).address() + pos, rem);
+        }
+        return n;
+    }
+}
+```
+
+```java
+class SocketDispatcher extends NativeDispatcher {
+    int read(FileDescriptor fd, long address, int len) throws IOException {
+        return FileDispatcherImpl.read0(fd, address, len);
+    }
+}
+```
+
+### Jvm read0 实现
+
+```c++
+JNIEXPORT jint JNICALL
+Java_sun_nio_ch_FileDispatcherImpl_read0(JNIEnv *env, jclass clazz,
+                             jobject fdo, jlong address, jint len) {
+    jint fd = fdval(env, fdo);
+    void *buf = (void *)jlong_to_ptr(address);
+    return convertReturnVal(env, read(fd, buf, len), JNI_TRUE);
+}
+```
+
+### Glibc read 实现
+
