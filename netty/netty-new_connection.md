@@ -148,6 +148,8 @@ public class DefaultChannelPipeline implements ChannelPipeline {
 }
 ```
 
+### ServerChannel 的 pipeline 中 head 的 ChannelRead
+
 ```java
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
     static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
@@ -183,6 +185,8 @@ final class HeadContext extends AbstractChannelHandlerContext
     }
 }
 ```
+
+### ServerChannel 的 pipeline 中 head 执行下一个 context
 
 ```java
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
@@ -227,6 +231,8 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
 }
 ```
 
+### ServerChannel 的 pipeline 中 Logging Context 执行 channelRead
+
 ```java
 public class LoggingHandler extends ChannelDuplexHandler {
     @Override
@@ -239,6 +245,8 @@ public class LoggingHandler extends ChannelDuplexHandler {
     }
 }
 ```
+
+### ServerChannel 的 pipeline 中 Logging Context 转发到下一个 context
 
 ```java
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
@@ -269,6 +277,8 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
 }
 ```
 
+### ServerChannel 的 pipeline 中 ServerBootstrap Context 执行 channelRead
+
 ```java
 private static class ServerBootstrapAcceptor extends ChannelInboundHandlerAdapter {
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
@@ -284,6 +294,8 @@ private static class ServerBootstrapAcceptor extends ChannelInboundHandlerAdapte
 }
 ```
 
+### 注册一个 SocketChannel
+
 ```java
 public abstract class MultithreadEventLoopGroup extends MultithreadEventExecutorGroup implements EventLoopGroup {
     @Override
@@ -293,6 +305,8 @@ public abstract class MultithreadEventLoopGroup extends MultithreadEventExecutor
     }
 }
 ```
+
+### 选择一个 eventLoop，并与 SocketChannel 绑定
 
 ```java
 public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor implements EventLoop {
@@ -310,9 +324,13 @@ public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor im
 }
 ```
 
+### 执行 SocketChannel 注册，并执行后续处理
+
 ```java
 public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
     protected abstract class AbstractUnsafe implements Unsafe {
+        private boolean neverRegistered = true;
+
         @Override
         public final void register(EventLoop eventLoop, final ChannelPromise promise) {
             AbstractChannel.this.eventLoop = eventLoop;
@@ -328,18 +346,135 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
         }
 
         private void register0(ChannelPromise promise) {
+            boolean firstRegistration = neverRegistered;
             doRegister();
+            neverRegistered = false;
+            pipeline.invokeHandlerAddedIfNeeded();
+            // 以下是 channel 完整的生命周期
+            // channelRegistered -> channelActive -> channelInactive -> channelUnregistered
             pipeline.fireChannelRegistered();
             if (isActive()) {
                 if (firstRegistration) {
+                    // channelActive 最终执行的是当前 channel 的 handler 中的 channelActive
                     pipeline.fireChannelActive();
                 }
             }
         }
     }
-
 }
 ```
 
+```java
+public abstract class AbstractNioChannel extends AbstractChannel {
+    volatile SelectionKey selectionKey;
 
+    @Override
+    protected void doRegister() throws Exception {
+        // javaChannel() 对应的是刚刚建立连接的 channel。eventLoop() 就是选择的 eventLoop
+        // 所以这里的意思就是把 channel 注册到 eventLoop 对应的 selector 上，并返回注册信息
+        selectionKey = javaChannel().register(eventLoop().unwrappedSelector(), 0, this);
+    }
+}
+```
 
+### 执行 SocketChannel 的 handlerAdded
+
+```java
+public class DefaultChannelPipeline implements ChannelPipeline {
+    private boolean firstRegistration = true;
+    private boolean registered;
+
+    final void invokeHandlerAddedIfNeeded() {
+        if (firstRegistration) {
+            firstRegistration = false;
+            callHandlerAddedForAllHandlers();
+        }
+    }
+
+    private void callHandlerAddedForAllHandlers() {
+        final PendingHandlerCallback pendingHandlerCallbackHead;
+        synchronized (this) {
+            registered = true;
+            pendingHandlerCallbackHead = this.pendingHandlerCallbackHead;
+            this.pendingHandlerCallbackHead = null;
+        }
+        PendingHandlerCallback task = pendingHandlerCallbackHead;
+        while (task != null) {
+            task.execute();
+            task = task.next;
+        }
+    }
+}
+```
+
+```java
+public class DefaultChannelPipeline implements ChannelPipeline {
+    private final class PendingHandlerAddedTask extends PendingHandlerCallback {
+        @Override
+        void execute() {
+            EventExecutor executor = ctx.executor();
+            if (executor.inEventLoop()) {
+                callHandlerAdded0(ctx);
+            }
+        }
+    }
+
+    private void callHandlerAdded0(final AbstractChannelHandlerContext ctx) {
+        ctx.callHandlerAdded();
+    }
+}
+
+```
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    final void callHandlerAdded() throws Exception {
+        if (setAddComplete()) {
+            handler().handlerAdded(this);
+        }
+    }
+}
+```
+
+### 执行 SocketChannel 的 initChannel 逻辑
+
+```java
+
+@Sharable
+public abstract class ChannelInitializer<C extends Channel> extends ChannelInboundHandlerAdapter {
+    @Override
+    public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+        if (ctx.channel().isRegistered()) {
+            if (initChannel(ctx)) {
+            }
+        }
+    }
+
+    private boolean initChannel(ChannelHandlerContext ctx) throws Exception {
+        if (initMap.add(ctx)) {
+            initChannel((C) ctx.channel());
+        }
+    }
+}
+```
+
+```java
+public final class EchoServer {
+    public static void main(String[] args) throws Exception {
+        final EchoServerHandler serverHandler = new EchoServerHandler();
+        ServerBootstrap b = new ServerBootstrap();
+        b.group(bossGroup, workerGroup)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    public void initChannel(SocketChannel ch) throws Exception {
+                        ChannelPipeline p = ch.pipeline();
+                        if (sslCtx != null) {
+                            p.addLast(sslCtx.newHandler(ch.alloc()));
+                        }
+                        p.addLast(new LoggingHandler(LogLevel.INFO));
+                        p.addLast(serverHandler);
+                    }
+                });
+    }
+}
+```
