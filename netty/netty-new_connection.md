@@ -38,7 +38,7 @@ private final class NioMessageUnsafe extends AbstractNioUnsafe {
 ```java
 public final class SocketUtils {
     public static SocketChannel accept(final ServerSocketChannel serverSocketChannel) throws IOException {
-        serverSocketChannel.accept();
+        return serverSocketChannel.accept();
     }
 }
 ```
@@ -46,12 +46,18 @@ public final class SocketUtils {
 ```java
 class ServerSocketChannelImpl extends ServerSocketChannel implements SelChImpl {
     private final ReentrantLock acceptLock = new ReentrantLock();
+
     @Override
     public SocketChannel accept() throws IOException {
         acceptLock.lock();
         FileDescriptor newfd = new FileDescriptor();
+        InetSocketAddress[] isaa = new InetSocketAddress[1];
 //        int n = accept(this.fd, newfd, isaa);
         int n = accept0(this.fd, newfd, isaa);
+        InetSocketAddress isa = isaa[0];
+        SocketChannel sc = new SocketChannelImpl(provider(), newfd, isa);
+        acceptLock.unlock();
+        return sc;
     }
 }
 ```
@@ -121,8 +127,21 @@ SYSCALL_DEFINE4(accept4, int, fd, struct sockaddr __user *, upeer_sockaddr,
 
 ```java
 public class DefaultChannelPipeline implements ChannelPipeline {
+    final AbstractChannelHandlerContext head;
+    final AbstractChannelHandlerContext tail;
+
+    protected DefaultChannelPipeline(Channel channel) {
+        // 由此可知，head 和 tail 就是两个空实现
+        tail = new TailContext(this);
+        head = new HeadContext(this);
+        head.next = tail;
+        tail.prev = head;
+    }
+
     @Override
     public final ChannelPipeline fireChannelRead(Object msg) {
+        // pipeline 是管道的意思，这里是 fireChannelRead 这个管道的起始
+        // 这里的 msg 是 SocketChannel
         AbstractChannelHandlerContext.invokeChannelRead(head, msg);
         return this;
     }
@@ -132,14 +151,21 @@ public class DefaultChannelPipeline implements ChannelPipeline {
 ```java
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
     static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        // 当前的 next 实际上是 head
+        // 这里返回的是 ServerChannel 绑定的 EventLoop
         EventExecutor executor = next.executor();
-        if (executor.inEventLoop()) {
+        if (executor.inEventLoop()) { // 这个 executor 是不是当前线程，默认是
+            // 如果为 ServerChannel 添加了一个自定义 Handler，那么这里的 next 就是那个 Handler。
+            // 例如本例中的 LoggingHandler 
             next.invokeChannelRead(m);
         }
     }
 
     private void invokeChannelRead(Object msg) {
+        // 当前还在 head 对象的方法体内
         if (invokeHandler()) {
+            // head 是个 AbstractChannelHandlerContext，它关联了一个唯一的 handler。
+            // 而且 head 的 handler 就是自身
             ((ChannelInboundHandler) handler()).channelRead(this, msg);
         }
     }
@@ -148,11 +174,13 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
 
 ```java
 final class HeadContext extends AbstractChannelHandlerContext
-            implements ChannelOutboundHandler, ChannelInboundHandler {
+        implements ChannelOutboundHandler, ChannelInboundHandler {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
+        // 当前执行的是 head 的 channelRead
+        // head 只是简单的转发到下一个 context
         ctx.fireChannelRead(msg);
-    }    
+    }
 }
 ```
 
@@ -160,28 +188,39 @@ final class HeadContext extends AbstractChannelHandlerContext
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
     @Override
     public ChannelHandlerContext fireChannelRead(final Object msg) {
+        // 当前仍然处于 head 对象中
+        // findContextInbound 会查到下一个 context 是 LoggingHandler 
         invokeChannelRead(findContextInbound(MASK_CHANNEL_READ), msg);
         return this;
     }
 
     private AbstractChannelHandlerContext findContextInbound(int mask) {
         AbstractChannelHandlerContext ctx = this;
+        // currentExecutor 当前仍然是 serverChannel 对应的 executor
         EventExecutor currentExecutor = executor();
         do {
+            // pipeline 中的下一个 context
             ctx = ctx.next;
+            // 校验一下这个 context 是否满足 mask 的要求
         } while (skipContext(ctx, currentExecutor, mask, MASK_ONLY_INBOUND));
+        // 查到了合适的 context
         return ctx;
     }
 
     static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        // next 对应的是 LoggingHandler
         EventExecutor executor = next.executor();
+        // executor 仍然是 serverChannel 绑定的 eventLoop
         if (executor.inEventLoop()) {
+            // 执行 LoggingHandler 的 read 
             next.invokeChannelRead(m);
         }
     }
 
     private void invokeChannelRead(Object msg) {
+        // 当前已经处于 LoggingHandler 的 context 中
         if (invokeHandler()) {
+            // handler() 返回的就是 LoggingHandler
             ((ChannelInboundHandler) handler()).channelRead(this, msg);
         }
     }
@@ -195,6 +234,7 @@ public class LoggingHandler extends ChannelDuplexHandler {
         if (logger.isEnabled(internalLevel)) {
             logger.log(internalLevel, format(ctx, "READ", msg));
         }
+        // 转到 pipeline 的下一个 context
         ctx.fireChannelRead(msg);
     }
 }
@@ -204,21 +244,28 @@ public class LoggingHandler extends ChannelDuplexHandler {
 abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
     @Override
     public ChannelHandlerContext fireChannelRead(final Object msg) {
+        // findContextInbound 此时会找到 ServerBootstrapAcceptor，这是 pipeline 的最后一环
         invokeChannelRead(findContextInbound(MASK_CHANNEL_READ), msg);
         return this;
     }
+
     static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        // next 对应的是 ServerBootstrapAcceptor
         EventExecutor executor = next.executor();
+        // executor 还是 serverChannel 的 eventLoop
         if (executor.inEventLoop()) {
             next.invokeChannelRead(m);
         }
     }
+
     private void invokeChannelRead(Object msg) {
+        // 此时已经处于 ServerBootstrapAcceptor 的方法中
         if (invokeHandler()) {
+            // handler() 对应的就是 ServerBootstrapAcceptor 
             ((ChannelInboundHandler) handler()).channelRead(this, msg);
         }
     }
-    
+
 }
 ```
 
@@ -226,9 +273,12 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
 private static class ServerBootstrapAcceptor extends ChannelInboundHandlerAdapter {
     public void channelRead(ChannelHandlerContext ctx, Object msg) {
         final Channel child = (Channel) msg;
+        // 把 socketChannel 的 pipeline 置入 childHandler
         child.pipeline().addLast(childHandler);
+        // 设置属性
         setChannelOptions(child, childOptions, logger);
         setAttributes(child, childAttrs);
+        // 将 channel 注册到一个 worker 的 EventLoop
         childGroup.register(child);
     }
 }
@@ -238,6 +288,7 @@ private static class ServerBootstrapAcceptor extends ChannelInboundHandlerAdapte
 public abstract class MultithreadEventLoopGroup extends MultithreadEventExecutorGroup implements EventLoopGroup {
     @Override
     public ChannelFuture register(Channel channel) {
+        // 通过 next() 选择一个 eventLoop
         return next().register(channel);
     }
 }
@@ -247,8 +298,10 @@ public abstract class MultithreadEventLoopGroup extends MultithreadEventExecutor
 public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor implements EventLoop {
     @Override
     public ChannelFuture register(Channel channel) {
+        // 将 channel 注册到选中的 eventLoop 中
         return register(new DefaultChannelPromise(channel, this));
     }
+
     @Override
     public ChannelFuture register(final ChannelPromise promise) {
         promise.channel().unsafe().register(this, promise);
@@ -284,7 +337,7 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
             }
         }
     }
-    
+
 }
 ```
 
