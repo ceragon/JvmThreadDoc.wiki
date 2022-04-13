@@ -618,3 +618,185 @@ Java_sun_nio_ch_FileDispatcherImpl_read0(JNIEnv *env, jclass clazz,
 
 ### Glibc read 实现
 
+```c
+__fortify_function __wur ssize_t
+read (int __fd, void *__buf, size_t __nbytes) {
+    return __glibc_fortify (read, __nbytes, sizeof (char),
+			  __glibc_objsize0 (__buf),
+			  __fd, __buf, __nbytes);
+}
+```
+
+```c
+ssize_t
+__read_chk (int fd, void *buf, size_t nbytes, size_t buflen) {
+    if (nbytes > buflen)
+        __chk_fail ();
+    return INLINE_SYSCALL (read, 3, fd, buf, nbytes);
+}
+```
+
+### linux read 实现
+
+```c
+SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+{
+	struct file *file;
+	ssize_t ret = -EBADF;
+	int fput_needed;
+
+	file = fget_light(fd, &fput_needed);
+	if (file) {
+		loff_t pos = file_pos_read(file);
+		ret = vfs_read(file, buf, count, &pos);
+		file_pos_write(file, pos);
+		fput_light(file, fput_needed);
+	}
+
+	return ret;
+}
+```
+
+```c
+ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
+{
+	ssize_t ret;
+
+	if (!(file->f_mode & FMODE_READ))
+		return -EBADF;
+	if (!file->f_op || (!file->f_op->read && !file->f_op->aio_read))
+		return -EINVAL;
+	if (unlikely(!access_ok(VERIFY_WRITE, buf, count)))
+		return -EFAULT;
+
+	ret = rw_verify_area(READ, file, pos, count);
+	if (ret >= 0) {
+		count = ret;
+		if (file->f_op->read)
+			ret = file->f_op->read(file, buf, count, pos);
+		else
+			ret = do_sync_read(file, buf, count, pos);
+		if (ret > 0) {
+			fsnotify_access(file);
+			add_rchar(current, ret);
+		}
+		inc_syscr(current);
+	}
+
+	return ret;
+}
+```
+
+当 linux 系统调用 read 返回的时候，不但返回值是 -1，同时还设置了线程的 errno 值，且该值是 104。详见 `/include/asm-generic/errno.h`
+
+### Jvm read0 抛出异常
+
+```c++
+jint
+convertReturnVal(JNIEnv *env, jint n, jboolean reading)
+{
+    if (n > 0) /* Number of bytes written */
+        return n;
+    else if (n == 0) {
+        if (reading) {
+            return IOS_EOF; /* EOF is -1 in javaland */
+        } else {
+            return 0;
+        }
+    }
+    else if (errno == EAGAIN || errno == EWOULDBLOCK)
+        return IOS_UNAVAILABLE;
+    else if (errno == EINTR)
+        return IOS_INTERRUPTED;
+    else {
+        const char *msg = reading ? "Read failed" : "Write failed";
+        JNU_ThrowIOExceptionWithLastError(env, msg);
+        return IOS_THROWN;
+    }
+}
+```
+
+```c++
+JNIEXPORT void JNICALL
+JNU_ThrowIOExceptionWithLastError(JNIEnv *env, const char *defaultDetail)
+{
+    JNU_ThrowByNameWithLastError(env, "java/io/IOException", defaultDetail);
+}
+```
+
+```c++
+JNIEXPORT void JNICALL
+JNU_ThrowByNameWithLastError(JNIEnv *env, const char *name,
+                             const char *defaultDetail)
+{
+    char buf[256];
+    size_t n = getLastErrorString(buf, sizeof(buf));
+    if (n > 0) {
+        jstring s = JNU_NewStringPlatform(env, buf);
+        if (s != NULL) {
+            jobject x = JNU_NewObjectByName(env, name,
+                                            "(Ljava/lang/String;)V", s);
+            if (x != NULL) {
+                (*env)->Throw(env, x);
+            }
+        }
+    }
+}
+```
+
+```c++
+JNIEXPORT size_t JNICALL
+getLastErrorString(char *buf, size_t len)
+{
+    if (errno == 0 || len < 1) return 0;
+    getErrorString(errno, buf, len);
+    return strlen(buf);
+}
+```
+
+```c++
+JNIEXPORT int JNICALL
+getErrorString(int err, char *buf, size_t len)
+{
+    // err == 104
+    if (err == 0 || len < 1) return 0;
+    return strerror_r(err, buf, len);
+}
+```
+
+### Glibc 相关调用
+
+strerror_r 对应的就是 __xpg_strerror_r
+
+```c
+
+#define	ECONNRESET	104
+
+#ifdef ECONNRESET
+_S(ECONNRESET, N_("Connection reset by peer"))
+
+#: sysdeps/gnu/errlist.h:374
+msgid "Connection reset by peer"
+msgstr "连接被对方重设"
+
+int
+__xpg_strerror_r (int errnum, char *buf, size_t buflen)
+{
+    const char *estr = __strerror_r (errnum, buf, buflen);
+}
+```
+
+errno 查询过程
+
+```c
+# define errno (*__errno_location ())
+
+int * __errno_location (void) {
+    return &errno;
+}
+```
+
+```c
+#define errno __libc_errno
+
+```
