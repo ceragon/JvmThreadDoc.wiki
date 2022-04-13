@@ -23,6 +23,7 @@ private final class NioMessageUnsafe extends AbstractNioUnsafe {
     @Override
     public void read() {
         int localRead = doReadMessages(readBuf);
+        // 这里的 ChannelRead 是作用于 ServerChannel(监听的channel) 的 handler
         pipeline.fireChannelRead(readBuf.get(0));
     }
 
@@ -115,3 +116,177 @@ SYSCALL_DEFINE4(accept4, int, fd, struct sockaddr __user *, upeer_sockaddr,
     return err;
 }
 ```
+
+## ServerChannel 的 channelRead
+
+```java
+public class DefaultChannelPipeline implements ChannelPipeline {
+    @Override
+    public final ChannelPipeline fireChannelRead(Object msg) {
+        AbstractChannelHandlerContext.invokeChannelRead(head, msg);
+        return this;
+    }
+}
+```
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeChannelRead(m);
+        }
+    }
+
+    private void invokeChannelRead(Object msg) {
+        if (invokeHandler()) {
+            ((ChannelInboundHandler) handler()).channelRead(this, msg);
+        }
+    }
+}
+```
+
+```java
+final class HeadContext extends AbstractChannelHandlerContext
+            implements ChannelOutboundHandler, ChannelInboundHandler {
+    @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+        ctx.fireChannelRead(msg);
+    }    
+}
+```
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    @Override
+    public ChannelHandlerContext fireChannelRead(final Object msg) {
+        invokeChannelRead(findContextInbound(MASK_CHANNEL_READ), msg);
+        return this;
+    }
+
+    private AbstractChannelHandlerContext findContextInbound(int mask) {
+        AbstractChannelHandlerContext ctx = this;
+        EventExecutor currentExecutor = executor();
+        do {
+            ctx = ctx.next;
+        } while (skipContext(ctx, currentExecutor, mask, MASK_ONLY_INBOUND));
+        return ctx;
+    }
+
+    static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeChannelRead(m);
+        }
+    }
+
+    private void invokeChannelRead(Object msg) {
+        if (invokeHandler()) {
+            ((ChannelInboundHandler) handler()).channelRead(this, msg);
+        }
+    }
+}
+```
+
+```java
+public class LoggingHandler extends ChannelDuplexHandler {
+    @Override
+    public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
+        if (logger.isEnabled(internalLevel)) {
+            logger.log(internalLevel, format(ctx, "READ", msg));
+        }
+        ctx.fireChannelRead(msg);
+    }
+}
+```
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    @Override
+    public ChannelHandlerContext fireChannelRead(final Object msg) {
+        invokeChannelRead(findContextInbound(MASK_CHANNEL_READ), msg);
+        return this;
+    }
+    static void invokeChannelRead(final AbstractChannelHandlerContext next, Object msg) {
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeChannelRead(m);
+        }
+    }
+    private void invokeChannelRead(Object msg) {
+        if (invokeHandler()) {
+            ((ChannelInboundHandler) handler()).channelRead(this, msg);
+        }
+    }
+    
+}
+```
+
+```java
+private static class ServerBootstrapAcceptor extends ChannelInboundHandlerAdapter {
+    public void channelRead(ChannelHandlerContext ctx, Object msg) {
+        final Channel child = (Channel) msg;
+        child.pipeline().addLast(childHandler);
+        setChannelOptions(child, childOptions, logger);
+        setAttributes(child, childAttrs);
+        childGroup.register(child);
+    }
+}
+```
+
+```java
+public abstract class MultithreadEventLoopGroup extends MultithreadEventExecutorGroup implements EventLoopGroup {
+    @Override
+    public ChannelFuture register(Channel channel) {
+        return next().register(channel);
+    }
+}
+```
+
+```java
+public abstract class SingleThreadEventLoop extends SingleThreadEventExecutor implements EventLoop {
+    @Override
+    public ChannelFuture register(Channel channel) {
+        return register(new DefaultChannelPromise(channel, this));
+    }
+    @Override
+    public ChannelFuture register(final ChannelPromise promise) {
+        promise.channel().unsafe().register(this, promise);
+        return promise;
+    }
+}
+```
+
+```java
+public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
+    protected abstract class AbstractUnsafe implements Unsafe {
+        @Override
+        public final void register(EventLoop eventLoop, final ChannelPromise promise) {
+            AbstractChannel.this.eventLoop = eventLoop;
+            if (eventLoop.inEventLoop()) {
+            } else {
+                eventLoop.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        register0(promise);
+                    }
+                });
+            }
+        }
+
+        private void register0(ChannelPromise promise) {
+            doRegister();
+            pipeline.fireChannelRegistered();
+            if (isActive()) {
+                if (firstRegistration) {
+                    pipeline.fireChannelActive();
+                }
+            }
+        }
+    }
+    
+}
+```
+
+
+
