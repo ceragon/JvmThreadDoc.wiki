@@ -646,6 +646,10 @@ __read_chk (int fd, void *buf, size_t nbytes, size_t buflen) {
 ```
 
 ```c
+// 由于会把 val 转成无符号数，所以 -1 >= val >= -4095 都会返回 1，其余都返回 0
+# define INTERNAL_SYSCALL_ERROR_P(val, err) \
+  ((unsigned long int) (long int) (val) >= -4095L)
+
 # define INLINE_SYSCALL(name, nr, args...) \
   ({									      \
     // 系统调用 read，resultvar 是返回值
