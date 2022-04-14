@@ -479,7 +479,7 @@ public final class EchoServer {
 }
 ```
 
-## 连接被动关闭
+## 连接被动关闭触发
 
 ```java
 public final class NioEventLoop extends SingleThreadEventLoop {
@@ -517,6 +517,8 @@ protected class NioByteUnsafe extends AbstractNioUnsafe {
     }
 }
 ```
+
+### 被动关闭的触发条件
 
 ```java
 public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
@@ -620,10 +622,17 @@ Java_sun_nio_ch_FileDispatcherImpl_read0(JNIEnv *env, jclass clazz,
 
 ```c
 __fortify_function __wur ssize_t
-read (int __fd, void *__buf, size_t __nbytes) {
-    return __glibc_fortify (read, __nbytes, sizeof (char),
-			  __glibc_objsize0 (__buf),
-			  __fd, __buf, __nbytes);
+read (int __fd, void *__buf, size_t __nbytes)
+{
+  if (__bos0 (__buf) != (size_t) -1)
+    {
+      if (!__builtin_constant_p (__nbytes))
+	return __read_chk (__fd, __buf, __nbytes, __bos0 (__buf));
+
+      if (__nbytes > __bos0 (__buf))
+	return __read_chk_warn (__fd, __buf, __nbytes, __bos0 (__buf));
+    }
+  return __read_alias (__fd, __buf, __nbytes);
 }
 ```
 
@@ -634,6 +643,20 @@ __read_chk (int fd, void *buf, size_t nbytes, size_t buflen) {
         __chk_fail ();
     return INLINE_SYSCALL (read, 3, fd, buf, nbytes);
 }
+```
+
+```c
+# define INLINE_SYSCALL(name, nr, args...) \
+  ({									      \
+    // 系统调用 read，resultvar 是返回值
+    unsigned long int resultvar = INTERNAL_SYSCALL (name, , nr, args);	      \
+    if (__glibc_unlikely (INTERNAL_SYSCALL_ERROR_P (resultvar, )))	      \
+      {									      \
+	__set_errno (INTERNAL_SYSCALL_ERRNO (resultvar, ));		      \
+	
+	resultvar = (unsigned long int) -1;				      \
+      }									      \
+    (long int) resultvar; })
 ```
 
 ### linux read 实现
@@ -798,5 +821,246 @@ int * __errno_location (void) {
 
 ```c
 #define errno __libc_errno
+
+```
+
+## 连接因为异常被动关闭的处理
+
+```java
+protected class NioByteUnsafe extends AbstractNioUnsafe {
+    private void handleReadException(ChannelPipeline pipeline, ByteBuf byteBuf, Throwable cause, boolean close,
+                                     RecvByteBufAllocator.Handle allocHandle) {
+        // 先抛出异常
+        pipeline.fireExceptionCaught(cause);
+        // close 为 true 的情况是，read 返回了 -1
+        // OOM 和 IOE 都会强制关闭连接
+        if (close || cause instanceof OutOfMemoryError || cause instanceof IOException) {
+            // 调用被动关闭
+            closeOnRead(pipeline);
+        }
+    }
+}
+```
+
+省略 pipeline 的执行过程，直接看自定义 handler 的处理。以官方的 EchoServerHandler 为例，打印了异常并主动关闭了连接。
+
+```java
+
+@Sharable
+public class EchoServerHandler extends ChannelInboundHandlerAdapter {
+    @Override
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        // 打印异常
+        cause.printStackTrace();
+        // 主动关闭
+        ctx.close();
+    }
+}
+```
+
+```java
+public abstract class AbstractNioByteChannel extends AbstractNioChannel {
+    private boolean inputClosedSeenErrorOnRead;
+
+    protected class NioByteUnsafe extends AbstractNioUnsafe {
+        private void closeOnRead(ChannelPipeline pipeline) {
+            if (!isInputShutdown0()) {
+            } else {
+                inputClosedSeenErrorOnRead = true;
+                pipeline.fireUserEventTriggered(ChannelInputShutdownReadComplete.INSTANCE);
+            }
+        }
+    }
+}
+```
+
+## 连接因为 read 返回 -1 关闭的处理
+
+```java
+protected class NioByteUnsafe extends AbstractNioUnsafe {
+    private void closeOnRead(ChannelPipeline pipeline) {
+        if (!isInputShutdown0()) {
+            if (isAllowHalfClosure(config())) {
+            } else {
+                close(voidPromise());
+            }
+        }
+    }
+}
+```
+
+```java
+protected abstract class AbstractUnsafe implements Unsafe {
+    private boolean inFlush0;
+    @Override
+    public void close(final ChannelPromise promise) {
+        ClosedChannelException closedChannelException =
+                StacklessClosedChannelException.newInstance(AbstractChannel.class, "close(ChannelPromise)");
+        close(promise, closedChannelException, closedChannelException, false);
+    }
+
+    private void close(final ChannelPromise promise, final Throwable cause,
+                       final ClosedChannelException closeCause, final boolean notify) {
+        doClose0(promise);
+        if (inFlush0) {
+            fireChannelInactiveAndDeregister(wasActive);
+        }
+    }
+
+    private void doClose0(ChannelPromise promise) {
+        doClose();
+    }
+}
+```
+
+```java
+public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
+    @Override
+    protected void doClose() throws Exception {
+        javaChannel().close();
+    }
+}
+```
+
+```java
+public abstract class AbstractInterruptibleChannel implements Channel, InterruptibleChannel {
+    private final Object closeLock = new Object();
+    private volatile boolean closed;
+
+    public final void close() throws IOException {
+        synchronized (closeLock) {
+            if (closed)
+                return;
+            closed = true;
+            implCloseChannel();
+        }
+    }
+}
+```
+
+```java
+public abstract class AbstractSelectableChannel
+        extends SelectableChannel {
+    protected final void implCloseChannel() throws IOException {
+        implCloseSelectableChannel();
+    }
+}
+```
+
+```java
+class SocketChannelImpl
+        extends SocketChannel
+        implements SelChImpl {
+    public static final int SHUT_WR = 1;
+
+    @Override
+    protected void implCloseSelectableChannel() throws IOException {
+        synchronized (stateLock) {
+            Net.shutdown(fd, Net.SHUT_WR);
+        }
+    }
+}
+```
+
+### jdk 的实现
+
+```c++
+JNIEXPORT void JNICALL
+Java_sun_nio_ch_Net_shutdown(JNIEnv *env, jclass cl, jobject fdo, jint jhow)
+{
+    // how = SHUT_WR
+    int how = (jhow == sun_nio_ch_Net_SHUT_RD) ? SHUT_RD :
+        (jhow == sun_nio_ch_Net_SHUT_WR) ? SHUT_WR : SHUT_RDWR;
+    // 调用关闭    
+    if ((shutdown(fdval(env, fdo), how) < 0) && (errno != ENOTCONN))
+        handleSocketError(env, errno);
+}
+```
+
+### Glibc 的 shutdown 实现
+
+```c
+int
+__shutdown (int fd, int how)
+{
+    return INLINE_SYSCALL (shutdown, 2, fd, how);
+}
+weak_alias (__shutdown, shutdown)
+```
+
+### linux 的 shutdown 调用
+
+```c
+SYSCALL_DEFINE2(shutdown, int, fd, int, how)
+{
+	int err, fput_needed;
+	struct socket *sock;
+
+	sock = sockfd_lookup_light(fd, &err, &fput_needed);
+	if (sock != NULL) {
+		err = security_socket_shutdown(sock, how);
+		if (!err)
+			err = sock->ops->shutdown(sock, how);
+		fput_light(sock->file, fput_needed);
+	}
+	return err;
+}
+```
+
+### fireChannelInactiveAndDeregister
+
+```java
+public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
+    private volatile boolean registered;
+    protected abstract class AbstractUnsafe implements Unsafe {
+        private void fireChannelInactiveAndDeregister(final boolean wasActive) {
+            deregister(voidPromise(), wasActive && !isActive());
+        }
+
+        private void deregister(final ChannelPromise promise, final boolean fireChannelInactive) {
+            // 由于用户可以在 ChannelPipeline 中进行处理时从任何方法中调用 deregister()，
+            // 因此我们需要确保稍后执行实际的取消注册操作。 
+            // 这是必需的，例如，我们可能在 ByteToMessageDecoder.callDecode(...) 方法中，
+            // 因此仍然尝试在旧的 EventLoop 中进行处理，
+            // 而用户已经将 Channel 注册到新的 EventLoop。 
+            // 如果不延迟处理，取消注册操作可能会导致不同的 EventLoop 等线程调用处理程序。
+            invokeLater(new Runnable() {
+                @Override
+                public void run() {
+                    doDeregister();
+                    // 如果之前连接是 active 状态，就执行 inactive
+                    if (fireChannelInactive) {
+                        pipeline.fireChannelInactive();
+                    }
+                    // doDeregister 的作用就是撤销注册，这里就是判断一下撤销之前是不是已经撤销过了
+                    if (registered) {
+                        registered = false;
+                        // 如果撤销注册成功则调用 Unregistered 
+                        pipeline.fireChannelUnregistered();
+                    }
+                }
+            });
+        }
+    }
+}
+```
+
+#### doDeregister
+
+```java
+public abstract class AbstractNioChannel extends AbstractChannel {
+    @Override
+    protected void doDeregister() throws Exception {
+        eventLoop().cancel(selectionKey());
+    }
+}
+```
+
+```java
+public final class NioEventLoop extends SingleThreadEventLoop {
+    void cancel(SelectionKey key) {
+        key.cancel();
+    }   
+}
 
 ```
