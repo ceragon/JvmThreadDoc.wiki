@@ -896,6 +896,7 @@ protected class NioByteUnsafe extends AbstractNioUnsafe {
 ```java
 protected abstract class AbstractUnsafe implements Unsafe {
     private boolean inFlush0;
+
     @Override
     public void close(final ChannelPromise promise) {
         ClosedChannelException closedChannelException =
@@ -1016,6 +1017,7 @@ SYSCALL_DEFINE2(shutdown, int, fd, int, how)
 ```java
 public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
     private volatile boolean registered;
+
     protected abstract class AbstractUnsafe implements Unsafe {
         private void fireChannelInactiveAndDeregister(final boolean wasActive) {
             deregister(voidPromise(), wasActive && !isActive());
@@ -1064,7 +1066,228 @@ public abstract class AbstractNioChannel extends AbstractChannel {
 public final class NioEventLoop extends SingleThreadEventLoop {
     void cancel(SelectionKey key) {
         key.cancel();
-    }   
+    }
 }
 
+```
+
+## 主动关闭连接
+
+一个是调用 Channel 的 distconnect 或者 close, 一个是调用 Context 的 close() 方法，作用都一样。
+
+### Channel 的 close 方法
+
+虽然有两个方法，disconnect 和 close，但是殊途重归，最终都会调用 NioSocketChannel 的 doClose 方法，但更推荐调用 close
+
+```java
+public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
+    @Override
+    public ChannelFuture disconnect() {
+        return pipeline.disconnect();
+    }
+
+    @Override
+    public ChannelFuture close() {
+        return pipeline.close();
+    }
+}
+```
+
+```java
+public class DefaultChannelPipeline implements ChannelPipeline {
+    @Override
+    public final ChannelFuture disconnect() {
+        return tail.disconnect();
+    }
+
+    @Override
+    public final ChannelFuture close() {
+        return tail.close();
+    }
+}
+```
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    @Override
+    public ChannelFuture disconnect() {
+        return disconnect(newPromise());
+    }
+
+    @Override
+    public ChannelFuture disconnect(final ChannelPromise promise) {
+        if (!channel().metadata().hasDisconnect()) {
+            return close(promise);
+        }
+        final AbstractChannelHandlerContext next = findContextOutbound(MASK_DISCONNECT);
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeDisconnect(promise);
+        }
+        return promise;
+    }
+
+    private void invokeDisconnect(ChannelPromise promise) {
+        if (invokeHandler()) {
+            ((ChannelOutboundHandler) handler()).disconnect(this, promise);
+        }
+    }
+
+    @Override
+    public ChannelFuture close() {
+        return close(newPromise());
+    }
+
+    @Override
+    public ChannelFuture close(final ChannelPromise promise) {
+        final AbstractChannelHandlerContext next = findContextOutbound(MASK_CLOSE);
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeClose(promise);
+        }
+    }
+
+    private void invokeClose(ChannelPromise promise) {
+        if (invokeHandler()) {
+            ((ChannelOutboundHandler) handler()).close(this, promise);
+        }
+    }
+}
+```
+
+```java
+final class HeadContext extends AbstractChannelHandlerContext
+        implements ChannelOutboundHandler, ChannelInboundHandler {
+    private final Unsafe unsafe;
+
+    @Override
+    public void disconnect(ChannelHandlerContext ctx, ChannelPromise promise) {
+        unsafe.disconnect(promise);
+    }
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+        unsafe.close(promise);
+    }
+}
+```
+
+```java
+
+public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
+
+    protected abstract class AbstractUnsafe implements Unsafe {
+        @Override
+        public final void disconnect(final ChannelPromise promise) {
+            boolean wasActive = isActive();
+            doDisconnect();
+            if (wasActive && !isActive()) {
+                invokeLater(new Runnable() {
+                    @Override
+                    public void run() {
+                        pipeline.fireChannelInactive();
+                    }
+                });
+            }
+            closeIfClosed();
+        }
+
+        protected final void closeIfClosed() {
+            if (isOpen()) {
+                return;
+            }
+            close(voidPromise());
+        }
+
+        @Override
+        public void close(final ChannelPromise promise) {
+            ClosedChannelException closedChannelException =
+                    StacklessClosedChannelException.newInstance(AbstractChannel.class, "close(ChannelPromise)");
+            close(promise, closedChannelException, closedChannelException, false);
+        }
+
+        private void close(final ChannelPromise promise, final Throwable cause,
+                           final ClosedChannelException closeCause, final boolean notify) {
+            final boolean wasActive = isActive();
+            Executor closeExecutor = prepareToClose();
+            if (closeExecutor != null) {
+                closeExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        doClose0(promise);
+                    }
+                });
+            }
+        }
+
+        private void doClose0(ChannelPromise promise) {
+            doClose();
+        }
+    }
+}
+
+```
+
+```java
+public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
+    @Override
+    protected void doDisconnect() throws Exception {
+        doClose();
+    }
+
+    @Override
+    protected void doClose() throws Exception {
+        super.doClose();
+        javaChannel().close();
+    }
+}
+```
+
+### Context 的 close 方法
+
+```java
+abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, ResourceLeakHint {
+    @Override
+    public ChannelFuture close() {
+        return close(newPromise());
+    }
+
+    @Override
+    public ChannelFuture close(final ChannelPromise promise) {
+        final AbstractChannelHandlerContext next = findContextOutbound(MASK_CLOSE);
+        EventExecutor executor = next.executor();
+        if (executor.inEventLoop()) {
+            next.invokeClose(promise);
+        }
+    }
+
+    private void invokeClose(ChannelPromise promise) {
+        if (invokeHandler()) {
+            ((ChannelOutboundHandler) handler()).close(this, promise);
+        }
+    }
+}
+```
+
+```java
+final class HeadContext extends AbstractChannelHandlerContext
+        implements ChannelOutboundHandler, ChannelInboundHandler {
+    private final Unsafe unsafe;
+
+    @Override
+    public void close(ChannelHandlerContext ctx, ChannelPromise promise) {
+        unsafe.close(promise);
+    }
+}
+```
+
+```java
+protected abstract class AbstractUnsafe implements Unsafe {
+    @Override
+    public void close(final ChannelPromise promise) {
+        ClosedChannelException closedChannelException =
+                StacklessClosedChannelException.newInstance(AbstractChannel.class, "close(ChannelPromise)");
+        close(promise, closedChannelException, closedChannelException, false);
+    }
+}
 ```
