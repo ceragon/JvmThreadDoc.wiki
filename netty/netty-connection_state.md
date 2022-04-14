@@ -1,39 +1,39 @@
-- [netty connection 状态](#netty-connection---)
-    * [监听新的连接](#------)
-        + [java 的 accept 方法](#java---accept---)
-        + [jvm 的 accept 方法](#jvm---accept---)
-        + [glibc 的 accept 方法](#glibc---accept---)
-        + [linux 内核的 accept 方法](#linux-----accept---)
-    * [ServerChannel 的 channelRead](#serverchannel---channelread)
-        + [ServerChannel 的 pipeline 中 head 的 ChannelRead](#serverchannel---pipeline---head---channelread)
-        + [ServerChannel 的 pipeline 中 head 执行下一个 context](#serverchannel---pipeline---head-------context)
-        + [ServerChannel 的 pipeline 中 Logging Context 执行 channelRead](#serverchannel---pipeline---logging-context----channelread)
-        + [ServerChannel 的 pipeline 中 Logging Context 转发到下一个 context](#serverchannel---pipeline---logging-context--------context)
-        + [ServerChannel 的 pipeline 中 ServerBootstrap Context 执行 channelRead](#serverchannel---pipeline---serverbootstrap-context----channelread)
-        + [注册一个 SocketChannel](#-----socketchannel)
-        + [选择一个 eventLoop，并与 SocketChannel 绑定](#-----eventloop----socketchannel---)
-        + [执行 SocketChannel 注册，并执行后续处理](#---socketchannel-----------)
-        + [执行 SocketChannel 的 handlerAdded](#---socketchannel---handleradded)
-        + [执行 SocketChannel 的 initChannel 逻辑](#---socketchannel---initchannel---)
-    * [连接被动关闭触发](#--------)
-        + [被动关闭的触发条件](#---------)
-        + [Jvm read0 实现](#jvm-read0---)
-        + [Glibc read 实现](#glibc-read---)
-        + [linux read 实现](#linux-read---)
-        + [Jvm read0 抛出异常](#jvm-read0-----)
-        + [Glibc 相关调用](#glibc-----)
-    * [连接因为异常被动关闭的处理](#-------------)
-    * [连接因为 read 返回 -1 关闭的处理](#-----read-----1------)
-        + [jdk 的实现](#jdk----)
-        + [Glibc 的 shutdown 实现](#glibc---shutdown---)
-        + [linux 的 shutdown 调用](#linux---shutdown---)
-        + [fireChannelInactiveAndDeregister](#firechannelinactiveandderegister)
-            - [doDeregister](#doderegister)
-    * [主动关闭连接](#------)
-        + [Channel 的 close 方法](#channel---close---)
-        + [Context 的 close 方法](#context---close---)
-
 # netty connection 状态
+
+* [监听新的连接](#监听新的连接)
+    * [java 的 accept 方法](#java-的-accept-方法)
+    * [jvm 的 accept 方法](#jvm-的-accept-方法)
+    * [glibc 的 accept 方法](#glibc-的-accept-方法)
+    * [linux 内核的 accept 方法](#linux-内核的-accept-方法)
+* [ServerChannel 的 channelRead](#serverchannel-的-channelread)
+    * [ServerChannel 的 pipeline 中 head 的 ChannelRead](#serverchannel-的-pipeline-中-head-的-channelread)
+    * [ServerChannel 的 pipeline 中 head 执行下一个 context](#serverchannel-的-pipeline-中-head-执行下一个-context)
+    * [ServerChannel 的 pipeline 中 Logging Context 执行 channelRead](#serverchannel-的-pipeline-中-logging-context-执行-channelread)
+    * [ServerChannel 的 pipeline 中 Logging Context 转发到下一个 context](#serverchannel-的-pipeline-中-logging-context-转发到下一个-context)
+    * [ServerChannel 的 pipeline 中 ServerBootstrap Context 执行 channelRead](#serverchannel-的-pipeline-中-serverbootstrap-context-执行-channelread)
+    * [注册一个 SocketChannel](#注册一个-socketchannel)
+    * [选择一个 eventLoop，并与 SocketChannel 绑定](#选择一个-eventloop并与-socketchannel-绑定)
+    * [执行 SocketChannel 注册，并执行后续处理](#执行-socketchannel-注册并执行后续处理)
+    * [执行 SocketChannel 的 handlerAdded](#执行-socketchannel-的-handleradded)
+    * [执行 SocketChannel 的 initChannel 逻辑](#执行-socketchannel-的-initchannel-逻辑)
+* [连接被动关闭触发](#连接被动关闭触发)
+    * [被动关闭的触发条件](#被动关闭的触发条件)
+    * [Jvm read0 实现](#jvm-read0-实现)
+    * [Glibc read 实现](#glibc-read-实现)
+    * [linux read 实现](#linux-read-实现)
+    * [Jvm read0 抛出异常](#jvm-read0-抛出异常)
+    * [Glibc 相关调用](#glibc-相关调用)
+* [连接因为异常被动关闭的处理](#连接因为异常被动关闭的处理)
+* [连接因为 read 返回 -1 关闭的处理](#连接因为-read-返回--1-关闭的处理)
+    * [jdk 的实现](#jdk-的实现)
+    * [Glibc 的 shutdown 实现](#glibc-的-shutdown-实现)
+    * [linux 的 shutdown 调用](#linux-的-shutdown-调用)
+    * [fireChannelInactiveAndDeregister](#firechannelinactiveandderegister)
+        * [doDeregister](#doderegister)
+* [主动关闭连接](#主动关闭连接)
+    * [Channel 的 close 方法](#channel-的-close-方法)
+    * [Context 的 close 方法](#context-的-close-方法)
+
 
 ## 监听新的连接
 
@@ -235,7 +235,7 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
 
     private AbstractChannelHandlerContext findContextInbound(int mask) {
         AbstractChannelHandlerContext ctx = this;
-        // currentExecutor 当前仍然是 serverChannel 对应的 executor
+        // currentExecutor当前仍然是serverChannel 对应的 executor
         EventExecutor currentExecutor = executor();
         do {
             // pipeline 中的下一个 context
