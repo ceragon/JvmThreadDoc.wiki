@@ -234,8 +234,237 @@ abstract class AbstractChannelHandlerContext implements ChannelHandlerContext, R
         final AbstractChannelHandlerContext next = findContextOutbound(MASK_FLUSH);
         EventExecutor executor = next.executor();
         if (executor.inEventLoop()) {
-            next.invokeFlush();
+        } else {
+            Tasks tasks = next.invokeTasks;
+            if (tasks == null) {
+                next.invokeTasks = tasks = new Tasks(next);
+            }
+            safeExecute(executor, tasks.invokeFlushTask, channel().voidPromise(), null, false);
         }
     }
+
+    private static boolean safeExecute(EventExecutor executor, Runnable runnable,
+                                       ChannelPromise promise, Object msg, boolean lazy) {
+        executor.execute(runnable);
+        return true;
+    }
+
+    private static final class Tasks {
+        private final Runnable invokeFlushTask = new Runnable() {
+            @Override
+            public void run() {
+                next.invokeFlush();
+            }
+        };
+
+        Tasks(AbstractChannelHandlerContext next) {
+            this.next = next;
+        }
+    }
+}
+```
+
+### head context
+
+```java
+final class HeadContext extends AbstractChannelHandlerContext
+        implements ChannelOutboundHandler, ChannelInboundHandler {
+    private final Unsafe unsafe;
+
+    @Override
+    public void flush(ChannelHandlerContext ctx) {
+        unsafe.flush();
+    }
+}
+```
+
+```java
+
+public abstract class AbstractChannel extends DefaultAttributeMap implements Channel {
+    private volatile ChannelOutboundBuffer outboundBuffer = new ChannelOutboundBuffer(AbstractChannel.this);
+
+    protected abstract class AbstractUnsafe implements Unsafe {
+        @Override
+        public final void flush() {
+            ChannelOutboundBuffer outboundBuffer = this.outboundBuffer;
+            outboundBuffer.addFlush();
+            flush0();
+        }
+
+        protected void flush0() {
+            if (inFlush0) {
+                return;
+            }
+            final ChannelOutboundBuffer outboundBuffer = this.outboundBuffer;
+            inFlush0 = true;
+            doWrite(outboundBuffer);
+            inFlush0 = false;
+        }
+    }
+}
+```
+
+```java
+public final class ChannelOutboundBuffer {
+    public void addFlush() {
+        Entry entry = unflushedEntry;
+        if (entry != null) {
+            if (flushedEntry == null) {
+                flushedEntry = entry;
+            }
+            do {
+                flushed++;
+                if (!entry.promise.setUncancellable()) {
+                    int pending = entry.cancel();
+                    decrementPendingOutboundBytes(pending, false, true);
+                }
+                entry = entry.next;
+            } while (entry != null);
+            unflushedEntry = null;
+        }
+    }
+}
+```
+
+### doWrite 方法
+
+```java
+public abstract class AbstractNioByteChannel extends AbstractNioChannel {
+    @Override
+    protected void doWrite(ChannelOutboundBuffer in) throws Exception {
+        int writeSpinCount = config().getWriteSpinCount();
+        do {
+            Object msg = in.current();
+            if (msg == null) {
+                clearOpWrite();
+                return;
+            }
+            writeSpinCount -= doWriteInternal(in, msg);
+        } while (writeSpinCount > 0);
+        incompleteWrite(writeSpinCount < 0);
+    }
+}
+```
+
+```java
+
+public final class ChannelOutboundBuffer {
+    private Entry flushedEntry;
+
+    public Object current() {
+        Entry entry = flushedEntry;
+        if (entry == null) {
+            return null;
+        }
+        return entry.msg;
+    }
+}
+```
+
+```java
+public abstract class AbstractNioByteChannel extends AbstractNioChannel {
+    public static final int WRITE_STATUS_SNDBUF_FULL = Integer.MAX_VALUE;
+
+    private int doWriteInternal(ChannelOutboundBuffer in, Object msg) throws Exception {
+        if (msg instanceof ByteBuf) {
+            ByteBuf buf = (ByteBuf) msg;
+            if (!buf.isReadable()) {
+                in.remove();
+                return 0;
+            }
+            final int localFlushedAmount = doWriteBytes(buf);
+            if (localFlushedAmount > 0) {
+                in.progress(localFlushedAmount);
+                if (!buf.isReadable()) {
+                    in.remove();
+                }
+                return 1;
+            }
+        }
+        return WRITE_STATUS_SNDBUF_FULL;
+    }
+}
+```
+
+```java
+
+public class NioSocketChannel extends AbstractNioByteChannel implements io.netty.channel.socket.SocketChannel {
+    @Override
+    protected int doWriteBytes(ByteBuf buf) throws Exception {
+        final int expectedWrittenBytes = buf.readableBytes();
+        return buf.readBytes(javaChannel(), expectedWrittenBytes);
+    }
+}
+```
+
+```java
+abstract class PooledByteBuf<T> extends AbstractReferenceCountedByteBuf {
+    @Override
+    public final int readBytes(GatheringByteChannel out, int length) throws IOException {
+        int readBytes = out.write(_internalNioBuffer(readerIndex, length, false));
+        readerIndex += readBytes;
+        return readBytes;
+    }
+}
+```
+
+```java
+class SocketChannelImpl extends SocketChannel implements SelChImpl {
+    @Override
+    public int write(ByteBuffer buf) throws IOException {
+        writeLock.lock();
+        beginWrite(blocking);
+        n = IOUtil.write(fd, buf, -1, nd);
+        endWrite(blocking, n > 0);
+        writeLock.unlock();
+        return IOStatus.normalize(n);
+    }
+}
+```
+
+```java
+public class IOUtil {
+    static int write(FileDescriptor fd, ByteBuffer src, long position,
+                     NativeDispatcher nd)
+            throws IOException {
+        return write(fd, src, position, false, -1, nd);
+    }
+
+    static int write(FileDescriptor fd, ByteBuffer src, long position,
+                     boolean directIO, int alignment, NativeDispatcher nd)
+            throws IOException {
+        if (src instanceof DirectBuffer) {
+            return writeFromNativeBuffer(fd, src, position, directIO, alignment, nd);
+        }
+    }
+
+    private static int writeFromNativeBuffer(FileDescriptor fd, ByteBuffer bb,
+                                             long position, boolean directIO,
+                                             int alignment, NativeDispatcher nd)
+            throws IOException {
+        int pos = bb.position();
+        int rem = (pos <= lim ? lim - pos : 0);
+        written = nd.write(fd, ((DirectBuffer) bb).address() + pos, rem);
+    }
+}
+```
+
+```java
+class SocketDispatcher extends NativeDispatcher {
+    int write(FileDescriptor fd, long address, int len) throws IOException {
+        return FileDispatcherImpl.write0(fd, address, len);
+    }
+}
+```
+
+### jvm write0 实现
+
+```c++
+JNIEXPORT jint JNICALL
+Java_sun_nio_ch_FileDispatcherImpl_write0(JNIEnv *env, jclass clazz,
+                                          jobject fdo, jlong address, jint len) {
+    jint fd = fdval(env, fdo);
+    void *buf = (void *) jlong_to_ptr(address);
+    return convertReturnVal(env, write(fd, buf, len), JNI_FALSE);
 }
 ```
