@@ -176,45 +176,6 @@ public abstract class AbstractNioByteChannel extends AbstractNioChannel {
 }
 ```
 
-```java
-public final class ChannelOutboundBuffer {
-    // 被刷新的链表结构中第一个条目
-    private Entry flushedEntry;
-    // 链表结构中第一个未刷新的条目
-    private Entry unflushedEntry;
-    // 表示缓冲区尾部的条目
-    private Entry tailEntry;
-
-    public void addMessage(Object msg, int size, ChannelPromise promise) {
-        Entry entry = Entry.newInstance(msg, size, total(msg), promise);
-        if (tailEntry == null) {
-            flushedEntry = null;
-        } else {
-            // 将自己放到链表的尾部
-            Entry tail = tailEntry;
-            tail.next = entry;
-        }
-        // 自己成为尾部
-        tailEntry = entry;
-        if (unflushedEntry == null) {
-            // 自己作为未刷新的条目
-            unflushedEntry = entry;
-        }
-        incrementPendingOutboundBytes(entry.pendingSize, false);
-    }
-
-    private void incrementPendingOutboundBytes(long size, boolean invokeLater) {
-        if (size == 0) {
-            return;
-        }
-        long newWriteBufferSize = TOTAL_PENDING_SIZE_UPDATER.addAndGet(this, size);
-        if (newWriteBufferSize > channel.config().getWriteBufferHighWaterMark()) {
-            setUnwritable(invokeLater);
-        }
-    }
-}
-```
-
 ## flush 方法
 
 ```java
@@ -304,28 +265,6 @@ public abstract class AbstractChannel extends DefaultAttributeMap implements Cha
 }
 ```
 
-```java
-public final class ChannelOutboundBuffer {
-    public void addFlush() {
-        Entry entry = unflushedEntry;
-        if (entry != null) {
-            if (flushedEntry == null) {
-                flushedEntry = entry;
-            }
-            do {
-                flushed++;
-                if (!entry.promise.setUncancellable()) {
-                    int pending = entry.cancel();
-                    decrementPendingOutboundBytes(pending, false, true);
-                }
-                entry = entry.next;
-            } while (entry != null);
-            unflushedEntry = null;
-        }
-    }
-}
-```
-
 ### doWrite 方法
 
 ```java
@@ -342,21 +281,6 @@ public abstract class AbstractNioByteChannel extends AbstractNioChannel {
             writeSpinCount -= doWriteInternal(in, msg);
         } while (writeSpinCount > 0);
         incompleteWrite(writeSpinCount < 0);
-    }
-}
-```
-
-```java
-
-public final class ChannelOutboundBuffer {
-    private Entry flushedEntry;
-
-    public Object current() {
-        Entry entry = flushedEntry;
-        if (entry == null) {
-            return null;
-        }
-        return entry.msg;
     }
 }
 ```
@@ -466,5 +390,136 @@ Java_sun_nio_ch_FileDispatcherImpl_write0(JNIEnv *env, jclass clazz,
     jint fd = fdval(env, fdo);
     void *buf = (void *) jlong_to_ptr(address);
     return convertReturnVal(env, write(fd, buf, len), JNI_FALSE);
+}
+```
+
+## 关于 ChannelOutboundBuffer
+
+```java
+public final class ChannelOutboundBuffer {
+    // 被刷新的链表结构中第一个条目
+    private Entry flushedEntry;
+    // 链表结构中第一个未刷新的条目
+    private Entry unflushedEntry;
+    // 表示缓冲区尾部的条目
+    private Entry tailEntry;
+    private int flushed;
+
+    // write 的时候添加一个新的 msg
+    public void addMessage(Object msg, int size, ChannelPromise promise) {
+        Entry entry = Entry.newInstance(msg, size, total(msg), promise);
+        if (tailEntry == null) {
+            // 像是一种保护措施，因为 removeEntry() 中移除最后一个条目时，会把 flushedEntry 置为 null
+            flushedEntry = null;
+        } else {
+            // 将自己放到链表的尾部
+            Entry tail = tailEntry;
+            tail.next = entry;
+        }
+        // 自己成为尾部
+        tailEntry = entry;
+        if (unflushedEntry == null) {
+            // 自己作为未刷新的条目第一位
+            unflushedEntry = entry;
+        }
+        // 增加缓存区的大小
+        incrementPendingOutboundBytes(entry.pendingSize, false);
+    }
+
+    private void incrementPendingOutboundBytes(long size, boolean invokeLater) {
+        if (size == 0) {
+            return;
+        }
+        long newWriteBufferSize = TOTAL_PENDING_SIZE_UPDATER.addAndGet(this, size);
+        if (newWriteBufferSize > channel.config().getWriteBufferHighWaterMark()) {
+            // 超过高水位限制会设为不可写
+            setUnwritable(invokeLater);
+        }
+    }
+    private void decrementPendingOutboundBytes(long size, boolean invokeLater, boolean notifyWritability) {
+        if (size == 0) {
+            return;
+        }
+        long newWriteBufferSize = TOTAL_PENDING_SIZE_UPDATER.addAndGet(this, -size);
+        if (notifyWritability && newWriteBufferSize < channel.config().getWriteBufferLowWaterMark()) {
+            // 只要低于低水位就会设置为可写状态
+            setWritable(invokeLater);
+        }
+    }
+
+    // flush 时会调用
+    // 主要作用就是记录需要刷新的条目
+    public void addFlush() {
+        Entry entry = unflushedEntry;
+        if (entry != null) {
+            if (flushedEntry == null) {
+                // 设置一个正在等待刷新的条目
+                flushedEntry = entry;
+            }
+            do {
+                // 已刷新条目增加
+                flushed++;
+                // entry = unflushedEntry 的定义是第一个未刷新的条目
+                // entry.next 就是下一个未刷新的条目
+                entry = entry.next;
+            } while (entry != null);
+            // 此时 entry == null，且不存在未刷新的条目
+            unflushedEntry = null;
+        }
+    }
+
+    // 第一个等待写出的条目
+    public Object current() {
+        Entry entry = flushedEntry;
+        if (entry == null) {
+            return null;
+        }
+        return entry.msg;
+    }
+    // 由于一个条目中的数据可能无法一次性写出完毕，所以需要记录写出了多少
+    public void progress(long amount) {
+        // 第一个等待被写出的条目
+        Entry e = flushedEntry;
+        // 条目当前的已发去数量
+        long progress = e.progress + amount;
+        // 记录已发出数量
+        e.progress = progress;
+    }
+
+    // 用于删除第一个等待刷新的条目，仅当条目被 read 完成的时候调用
+    public boolean remove() {
+        // 第一个等待被写出的条目
+        Entry e = flushedEntry;
+        Object msg = e.msg;
+        // pendingSize 就是这个消息包的实际大小
+        int size = e.pendingSize;
+        removeEntry(e);
+        if (!e.cancelled) {
+            // only release message, notify and decrement if it was not canceled before.
+            ReferenceCountUtil.safeRelease(msg);
+            safeSuccess(promise);
+            decrementPendingOutboundBytes(size, false, true);
+        }
+        // recycle the entry
+        e.recycle();
+        return true;
+    }
+    // 这个 removeEntry 方法只能被上面的 remove 调用
+    private void removeEntry(Entry e) {
+        // 条目 -1
+        if (--flushed == 0) {
+            // 说明待刷新的包都已经刷新完毕
+            flushedEntry = null;
+            if (e == tailEntry) {
+                // 移除最后一个条目，需要把 tailEntry 记为 null
+                tailEntry = null;
+                // 都移除最后一个条目了，那么未刷新的条目肯定是空
+                unflushedEntry = null;
+            }
+        } else {
+            // 还有待刷新的条目，遍历下一个待刷新的条目
+            flushedEntry = e.next;
+        }
+    }
 }
 ```
