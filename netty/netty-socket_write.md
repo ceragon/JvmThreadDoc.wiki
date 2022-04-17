@@ -393,6 +393,25 @@ Java_sun_nio_ch_FileDispatcherImpl_write0(JNIEnv *env, jclass clazz,
 }
 ```
 
+### linux write 实现
+
+```c++
+SYSCALL_DEFINE3(write, unsigned int, fd, const char __user *, buf,
+		size_t, count) {
+	struct file *file;
+	ssize_t ret = -EBADF;
+	int fput_needed;
+	file = fget_light(fd, &fput_needed);
+	if (file) {
+		loff_t pos = file_pos_read(file);
+		ret = vfs_write(file, buf, count, &pos);
+		file_pos_write(file, pos);
+		fput_light(file, fput_needed);
+	}
+	return ret;
+}
+```
+
 ## 关于 ChannelOutboundBuffer
 
 ```java
