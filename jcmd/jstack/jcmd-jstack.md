@@ -1,0 +1,498 @@
+# jstack
+
+## 显示样例
+
+```bash
+$ jstack -l 407413
+2022-05-29 17:02:15
+Full thread dump OpenJDK 64-Bit Server VM (11.0.14.1+1-b2043.45 mixed mode):
+
+Threads class SMR info:
+_java_thread_list=0x00007f15902cd2b0, length=65, elements={
+0x00007f16641ea800, 0x00007f16641ef000, 0x00007f1664204000, 0x00007f1664206000,
+0x00007f1664208000, 0x00007f166420a000, 0x00007f166420c000, 0x00007f166428e800,
+...
+}
+
+"Thread-0" #13 daemon prio=5 os_prio=0 cpu=396589.75ms elapsed=17301.03s tid=0x00007f1664714800 nid=0x63789 waiting on condition  [0x00007f15c53fe000]
+   java.lang.Thread.State: TIMED_WAITING (sleeping)
+        at java.lang.Thread.sleep(java.base@11.0.14.1/Native Method)
+        at org.jetbrains.projector.server.ProjectorServer$createUpdateThread$1.invoke(ProjectorServer.kt:253)
+        at org.jetbrains.projector.server.ProjectorServer$createUpdateThread$1.invoke(ProjectorServer.kt:231)
+        at kotlin.concurrent.ThreadsKt$thread$thread$1.run(Thread.kt:30)
+   Locked ownable synchronizers:
+        - None
+
+...        
+
+"VM Thread" os_prio=0 cpu=13675.75ms elapsed=17301.90s tid=0x00007f16641e2000 nid=0x6377c runnable
+...
+
+JNI global refs: 132, weak refs: 643
+```
+
+## 显示源码
+
+```java
+public class JStack {
+    public static void main(String[] args) throws Exception {
+        boolean locks = false;
+        boolean extended = false;
+        int optionCount = 0;
+        while (optionCount < args.length) {
+            String arg = args[optionCount];
+            if (arg.equals("-l")) {
+                // 打印锁信息
+                locks = true;
+            } else {
+                if (arg.equals("-e")) {
+                    // 打印线程占用的 cpu 时间
+                    extended = true;
+                }
+            }
+            optionCount++;
+        }
+        // 最后一个参数是 pid
+        String pidArg = args[optionCount];
+        String params[] = new String[]{""};
+        if (extended) {
+            params[0] += "-e ";
+        }
+        if (locks) {
+            params[0] += "-l";
+        }
+
+        ProcessArgumentMatcher ap = new ProcessArgumentMatcher(pidArg);
+        Collection<String> pids = ap.getVirtualMachinePids(JStack.class);
+        for (String pid : pids) {
+            runThreadDump(pid, params);
+        }
+    }
+
+    // Attach to pid and perform a thread dump
+    private static void runThreadDump(String pid, String args[]) throws Exception {
+        VirtualMachine vm = null;
+        vm = VirtualMachine.attach(pid);
+        InputStream in = ((HotSpotVirtualMachine) vm).remoteDataDump((Object[]) args);
+        byte b[] = new byte[256];
+        int n;
+        do {
+            n = in.read(b);
+            if (n > 0) {
+                String s = new String(b, 0, n, "UTF-8");
+                System.out.print(s);
+            }
+        } while (n > 0);
+    }
+}
+```
+
+### jdk 执行 attach
+
+```java
+public abstract class VirtualMachine {
+    public static VirtualMachine attach(String id) throws AttachNotSupportedException, IOException {
+        List<AttachProvider> providers = AttachProvider.providers();
+        for (AttachProvider provider : providers) {
+            return provider.attachVirtualMachine(id);
+        }
+    }
+}
+```
+
+```java
+public class AttachProviderImpl extends HotSpotAttachProvider {
+    public VirtualMachine attachVirtualMachine(String vmid)
+            throws AttachNotSupportedException, IOException {
+        return new VirtualMachineImpl(this, vmid);
+    }
+}
+```
+
+```java
+public class VirtualMachineImpl extends HotSpotVirtualMachine {
+    private static final String tmpdir = "/tmp";
+    String socket_path;
+
+    VirtualMachineImpl(AttachProvider provider, String vmid)
+            throws AttachNotSupportedException, IOException {
+        int pid;
+        pid = Integer.parseInt(vmid);
+        int ns_pid = getNamespacePid(pid);
+        File socket_file = findSocketFile(pid, ns_pid);
+        // 例如：socket_path=/proc/407413/root/tmp/.java_pid407413
+        socket_path = socket_file.getPath();
+        int s = socket();
+        connect(s, socket_path);
+    }
+
+    private File findSocketFile(int pid, int ns_pid) {
+        String root = "/proc/" + pid + "/root/" + tmpdir;
+        return new File(root, ".java_pid" + ns_pid);
+    }
+    static native int socket() throws IOException;
+    static native void connect(int fd, String path) throws IOException;
+}
+```
+
+### jdk 执行 thread dump
+
+```java
+public abstract class HotSpotVirtualMachine extends VirtualMachine {
+    public InputStream remoteDataDump(Object... args) throws IOException {
+        return executeCommand("threaddump", args);
+    }
+
+    public InputStream executeCommand(String cmd, Object... args) throws IOException {
+        return execute(cmd, args);
+    }
+}
+```
+
+```java
+InputStream execute(String cmd, Object ... args) throws AgentLoadException, IOException {
+    private final static String PROTOCOL_VERSION = "1";
+    InputStream execute(String cmd, Object ... args) throws AgentLoadException, IOException {
+        // create UNIX socket
+        int s = socket();
+        connect(s, socket_path);
+        IOException ioe = null;
+        writeString(s, PROTOCOL_VERSION);
+        for (int i=0; i<3; i++) {
+            if (i < args.length && args[i] != null) {
+                writeString(s, (String)args[i]);
+            } else {
+                writeString(s, "");
+            }
+        }
+        SocketInputStream sis = new SocketInputStream(s);
+        int completionStatus;
+        completionStatus = readInt(sis);
+        if (completionStatus != 0) {
+        }
+        return sis;
+    }
+    private void writeString(int fd, String s) throws IOException {
+        byte b[];
+        b = s.getBytes("UTF-8");
+        VirtualMachineImpl.write(fd, b, 0, b.length);
+        byte b[] = new byte[1];
+        b[0] = 0;
+        write(fd, b, 0, 1);
+    }
+    
+    static native int read(int fd, byte buf[], int off, int bufLen) throws IOException;
+
+    static native void write(int fd, byte buf[], int off, int bufLen) throws IOException;
+}
+```
+
+## jvm 执行 socket
+
+```c
+enum __socket_type
+{
+    SOCK_STREAM = 1,		/* Sequenced, reliable, connection-based
+				   byte streams.  */
+    #define SOCK_STREAM SOCK_STREAM
+};
+```
+
+```c++
+#define PF_LOCAL	1	/* Local to host (pipes and file-domain).  */
+#define PF_UNIX		PF_LOCAL /* POSIX name for PF_LOCAL.  */
+JNIEXPORT jint JNICALL Java_sun_tools_attach_VirtualMachineImpl_socket
+  (JNIEnv *env, jclass cls)
+{
+    // 建立一个本地的，tcp 协议的 socket
+    int fd = socket(PF_UNIX, SOCK_STREAM, 0);
+    if (fd == -1) {
+        JNU_ThrowIOExceptionWithLastError(env, "socket");
+    }
+    return (jint)fd;
+}
+
+```
+
+## jvm 执行 connect
+
+```c++
+JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_connect
+  (JNIEnv *env, jclass cls, jint fd, jstring path)
+{
+    jboolean isCopy;
+    // 将 path 转换为 utf-8 的字符串
+    const char* p = GetStringPlatformChars(env, path, &isCopy);
+    struct sockaddr_un addr;
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, p, sizeof(addr.sun_path) - 1);
+    // 通过 fd 与 addr 产生 tcp 通信
+    connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+}
+```
+
+## jvm 执行 read 和 write
+
+### write
+
+```c++
+JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_write
+  (JNIEnv *env, jclass cls, jint fd, jbyteArray ba, jint off, jint bufLen)
+{
+    unsigned char buf[128];
+    size_t len = sizeof(buf);
+    (*env)->GetByteArrayRegion(env, ba, off, len, (jbyte *)buf);
+    RESTARTABLE(write(fd, buf, len), n);
+}
+```
+
+### read
+
+```c++
+JNIEXPORT jint JNICALL Java_sun_tools_attach_VirtualMachineImpl_read
+  (JNIEnv *env, jclass cls, jint fd, jbyteArray ba, jint off, jint baLen)
+{
+    unsigned char buf[128];
+    size_t len = sizeof(buf);
+    size_t n;
+    RESTARTABLE(read(fd, buf, len), n);
+    return n;
+}
+```
+
+## jvm 执行命令的 listener
+
+### init
+
+表明了所有的命令会在 Attach Listener 线程中执行
+
+```c++
+void AttachListener::init() {
+    const char thread_name[] = "Attach Listener";
+    Handle string = java_lang_String::create_from_str(thread_name, THREAD);
+    Handle thread_group (THREAD, Universe::system_thread_group());
+    Handle thread_oop = JavaCalls::construct_new_instance(SystemDictionary::Thread_klass(),
+                       vmSymbols::threadgroup_string_void_signature(),
+                       thread_group,
+                       string,
+                       THREAD);
+    JavaThread* listener_thread = new JavaThread(&attach_listener_thread_entry);
+    java_lang_Thread::set_thread(thread_oop(), listener_thread);
+    Thread::start(listener_thread);
+}
+```
+
+```c++
+int LinuxAttachListener::init() {
+    char path[UNIX_PATH_MAX]; 
+    char initial_path[UNIX_PATH_MAX]; 
+    int listener;                      // listener socket (file descriptor)
+    // 举例 path == /proc/407413/root/tmp/.java_pid407413
+    int n = snprintf(path, UNIX_PATH_MAX, "%s/.java_pid%d",
+                   os::get_temp_directory(), os::current_process_id());
+    n = snprintf(initial_path, UNIX_PATH_MAX, "%s.tmp", path);
+    // 监听套接字
+    listener = ::socket(PF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr;
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, initial_path);
+    // 绑定
+    int res = ::bind(listener, (struct sockaddr*)&addr, sizeof(addr));
+    // 开启监听
+    res = ::listen(listener, 5);
+    // 由于是文件监听，改变权限和所属
+    RESTARTABLE(::chmod(initial_path, S_IREAD|S_IWRITE), res);
+    RESTARTABLE(::chown(initial_path, geteuid(), getegid()), res);
+    res = ::rename(initial_path, path);
+    set_path(path);
+    set_listener(listener);
+    return 0;
+}
+```
+
+### 读取请求
+
+```c++
+static AttachOperationFunctionInfo funcs[] = {
+  { "agentProperties",  get_agent_properties },
+  { "datadump",         data_dump },
+  { "dumpheap",         dump_heap },
+  { "load",             load_agent },
+  { "properties",       get_system_properties },
+  { "threaddump",       thread_dump },
+  { "inspectheap",      heap_inspection },
+  { "setflag",          set_flag },
+  { "printflag",        print_flag },
+  { "jcmd",             jcmd },
+  { NULL,               NULL }
+};
+static void attach_listener_thread_entry(JavaThread* thread, TRAPS) {
+    for (;;) {
+        AttachOperation* op = AttachListener::dequeue();
+        AttachOperationFunctionInfo* info = NULL;
+        // 找到一个匹配名字的 func
+        for (int i=0; funcs[i].name != NULL; i++) {
+            const char* name = funcs[i].name;
+            if (strcmp(op->name(), name) == 0) {
+                info = &(funcs[i]);
+                break;
+            }
+        }
+        // 执行这个 func
+        res = (info->func)(op, &st);
+        // 通知请求执行完成
+        op->complete(res, &st);
+    }
+}
+```
+
+```c++
+AttachOperation* AttachListener::dequeue() {
+    AttachOperation* op = LinuxAttachListener::dequeue();
+    return op;
+}
+```
+
+```c++
+LinuxAttachOperation* LinuxAttachListener::dequeue() {
+    for (;;) {
+        int s;
+        struct sockaddr addr;
+        socklen_t len = sizeof(addr);
+        RESTARTABLE(::accept(listener(), &addr, &len), s);
+        LinuxAttachOperation* op = read_request(s);
+        return op;
+    }
+}
+```
+
+```c++
+LinuxAttachOperation* LinuxAttachListener::read_request(int s) {
+    char ver_str[8];
+    const int max_len = (sizeof(ver_str) + 1) + (AttachOperation::name_length_max + 1) +
+            AttachOperation::arg_count_max*(AttachOperation::arg_length_max + 1);
+    sprintf(ver_str, "%d", ATTACH_PROTOCOL_VER);
+    char buf[max_len];
+    int off = 0;
+    int left = max_len;
+    int n;
+    // 从 socket 中读取数据
+    RESTARTABLE(read(s, buf+off, left), n);
+    
+    ArgumentIterator args(buf, (max_len)-left);
+    // 协议版本
+    char* v = args.next();
+    // 协议名称
+    char* name = args.next();
+    LinuxAttachOperation* op = new LinuxAttachOperation(name);
+    for (int i=0; i<AttachOperation::arg_count_max; i++) {
+        char* arg = args.next();
+        // 为参数赋值
+        op->set_arg(i, arg);
+    }
+    op->set_socket(s);
+    return op;
+}
+```
+
+
+## jvm 执行 threaddump 命令
+
+```c++
+static jint thread_dump(AttachOperation* op, outputStream* out) {
+    bool print_concurrent_locks = false;
+    bool print_extended_info = false;
+    if (op->arg(0) != NULL) {
+        for (int i = 0; op->arg(0)[i] != 0; ++i) {
+            if (op->arg(0)[i] == 'l') {
+                print_concurrent_locks = true;
+            }
+            if (op->arg(0)[i] == 'e') {
+                print_extended_info = true;
+            }
+        }
+    }
+    // thread stacks
+    VM_PrintThreads op1(out, print_concurrent_locks, print_extended_info);
+    VMThread::execute(&op1);
+
+    // JNI global handles
+    VM_PrintJNI op2(out);
+    VMThread::execute(&op2);
+
+    // Deadlock detection
+    VM_FindDeadlocks op3(out);
+    VMThread::execute(&op3);
+
+    return JNI_OK;
+}
+```
+
+### print threads
+
+```c++
+void VM_PrintThreads::doit() {
+    Threads::print_on(_out, true, false, _print_concurrent_locks, _print_extended_info);
+}
+```
+
+```c++
+void Threads::print_on(outputStream* st, bool print_stacks,
+                       bool internal_format, bool print_concurrent_locks,
+                       bool print_extended_info) {
+    char buf[32];
+    // 对应： 2022-05-29 17:02:15
+    st->print_raw_cr(os::local_time_string(buf, sizeof(buf)));
+    // 对应： Full thread dump OpenJDK 64-Bit Server VM (11.0.14.1+1-b2043.45 mixed mode):
+    st->print_cr("Full thread dump %s (%s %s):",
+               Abstract_VM_Version::vm_name(),
+               Abstract_VM_Version::vm_release(),
+               Abstract_VM_Version::vm_info_string());
+    // 换行
+    st->cr();
+    // Dump concurrent locks
+    ConcurrentLocksDump concurrent_locks;
+    if (print_concurrent_locks) {
+        concurrent_locks.dump_at_safepoint();
+    }
+    // 对应: Threads class SMR info:
+    ThreadsSMRSupport::print_info_on(st);
+    st->cr();
+    
+    ALL_JAVA_THREADS(p) {
+        // 例如："Thread-0" #13 daemon prio=5 os_prio=0 cpu=396589.75ms elapsed=17301.03s tid=0x00007f1664714800 nid=0x63789 waiting on condition  [0x00007f15c53fe000]
+        //          java.lang.Thread.State: TIMED_WAITING (sleeping)
+        p->print_on(st, print_extended_info);
+        // 例如： at java.lang.Thread.sleep(java.base@11.0.14.1/Native Method)
+        p->print_stack_on(st);
+        st->cr();
+        if (print_concurrent_locks) {
+            concurrent_locks.print_locks_on(p, st);
+        }
+    }
+    // 打印 vm thread 的状态
+    VMThread::vm_thread()->print_on(st);
+    st->cr();
+    // 答应 gc 线程的状态
+    Universe::heap()->print_gc_threads_on(st);
+    // 打印观察线程的状态
+    WatcherThread* wt = WatcherThread::watcher_thread();
+    wt->print_on(st);
+    st->cr();
+    st->flush();
+}
+```
+
+#### Print Threads class SMR info
+
+```c++
+void ThreadsSMRSupport::print_info_on(outputStream* st) {
+    st->print_cr("Threads class SMR info:");
+    st->print_cr("_java_thread_list=" INTPTR_FORMAT ", length=%u, "
+               "elements={", p2i(_java_thread_list),
+               _java_thread_list->length());
+    // 打印每个线程栈的起始地址
+    print_info_elements_on(st, _java_thread_list);
+    st->print_cr("}");
+}
+```
