@@ -376,3 +376,16 @@ public class MonitoredVmUtil {
     }
 }
 ```
+
+## 涉及到的 JVM 的 PerfDataEntry
+
+```c++
+void StatSampler::create_misc_perfdata() {
+    PerfDataManager::create_string_constant(JAVA_RT, "vmFlags",
+                                          Arguments::jvm_flags(), CHECK);
+    PerfDataManager::create_string_constant(JAVA_RT, "vmArgs",
+                                          Arguments::jvm_args(), CHECK);
+    PerfDataManager::create_string_constant(SUN_RT, "javaCommand",
+                                          Arguments::java_command(), CHECK);
+}
+```
