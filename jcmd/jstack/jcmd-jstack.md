@@ -395,7 +395,6 @@ LinuxAttachOperation* LinuxAttachListener::read_request(int s) {
 }
 ```
 
-
 ## jvm 执行 threaddump 命令
 
 ```c++
@@ -494,5 +493,42 @@ void ThreadsSMRSupport::print_info_on(outputStream* st) {
     // 打印每个线程栈的起始地址
     print_info_elements_on(st, _java_thread_list);
     st->print_cr("}");
+}
+```
+
+#### 打印单个线程信息
+
+```c++
+void JavaThread::print_on(outputStream *st, bool print_extended_info) const {
+    st->print_raw("\"");
+    // 线程名称
+    st->print_raw(get_thread_name());
+    st->print_raw("\" ");
+    oop thread_oop = threadObj();
+    st->print("#" INT64_FORMAT " ", (int64_t)java_lang_Thread::thread_id(thread_oop));
+    // 是否是守护线程
+    if (java_lang_Thread::is_daemon(thread_oop))  st->print("daemon ");
+    // 线程的优先级
+    st->print("prio=%d ", java_lang_Thread::priority(thread_oop));
+    // 打印额外信息
+    Thread::print_on(st, print_extended_info);
+    st->print_cr("[" INTPTR_FORMAT "]", (intptr_t)last_Java_sp() & ~right_n_bits(12));
+    st->print_cr("   java.lang.Thread.State: %s", java_lang_Thread::thread_status_name(thread_oop));
+    if (is_Compiler_thread()) {
+        CompileTask *task = ((CompilerThread*)this)->task();
+        if (task != NULL) {
+            st->print("   Compiling: ");
+            task->print(st, NULL, true, false);
+        } else {
+            st->print("   No compile task");
+        }
+        st->cr();
+    }
+}
+```
+
+```c++
+void Thread::print_on(outputStream* st, bool print_extended_info) const {
+    
 }
 ```
