@@ -529,6 +529,29 @@ void JavaThread::print_on(outputStream *st, bool print_extended_info) const {
 
 ```c++
 void Thread::print_on(outputStream* st, bool print_extended_info) const {
-    
+    if (osthread() != NULL) {
+        int os_prio;
+        if (os::get_native_priority(this, &os_prio) == OS_OK) {
+            st->print("os_prio=%d ", os_prio);
+        }
+        st->print("cpu=%.2fms ", os::thread_cpu_time(const_cast<Thread*>(this), true) / 1000000.0);
+        st->print("elapsed=%.2fs ", _statistical_info.getElapsedTime() / 1000.0);
+        if (is_Java_thread() && (PrintExtendedThreadInfo || print_extended_info)) {
+            size_t allocated_bytes = (size_t) const_cast<Thread*>(this)->cooked_allocated_bytes();
+            st->print("allocated=" SIZE_FORMAT "%s ",
+                byte_size_in_proper_unit(allocated_bytes),
+                proper_unit_for_byte_size(allocated_bytes)
+                );
+            st->print("defined_classes=" INT64_FORMAT " ", _statistical_info.getDefineClassCount());
+        }
+        st->print("tid=" INTPTR_FORMAT " ", p2i(this));
+        osthread()->print_on(st);
+    }
+    ThreadsSMRSupport::print_info_on(this, st);
+    st->print(" ");
 }
+```
+
+```c++
+
 ```
