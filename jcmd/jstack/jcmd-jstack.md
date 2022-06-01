@@ -730,12 +730,34 @@ inline void frame::init(intptr_t* sp, intptr_t* fp, address pc) {
 ### 遍历上一帧
 
 ```c++
+class vframe: public ResourceObj {
+    frame        _fr;
+};
 vframe* vframe::sender() const {
     RegisterMap temp_map = *register_map();
     if (_fr.is_entry_frame() && _fr.is_first_frame()) return NULL;
     frame s = _fr.real_sender(&temp_map);
     if (s.is_first_frame()) return NULL;
     return vframe::new_vframe(&s, &temp_map, thread());
+}
+```
+
+```c++
+frame frame::real_sender(RegisterMap* map) const {
+    frame result = sender(map);
+    while (result.is_runtime_frame() || result.is_ignored_frame()) {
+        result = result.sender(map);
+    }
+    return result;
+}
+
+frame frame::sender(RegisterMap* map) const {
+    if (is_entry_frame())       return sender_for_entry_frame(map);
+    if (is_interpreted_frame()) return sender_for_interpreter_frame(map);
+    if (_cb != NULL) {
+        return sender_for_compiled_frame(map);
+    }
+    return frame(sender_sp(), link(), sender_pc());
 }
 ```
 
@@ -773,5 +795,38 @@ bool frame::is_interpreted_frame() const  {
     return Interpreter::contains(pc());
 }
 ```
+
+#### method
+
+```c++
+Method* interpretedVFrame::method() const {
+    return fr().interpreter_frame_method();
+}
+
+Method* frame::interpreter_frame_method() const {
+    Method* m = *interpreter_frame_method_addr();
+    return m;
+}
+
+enum {
+    pc_return_offset                                 =  0,
+    interpreter_frame_sender_sp_offset               = -1,
+    interpreter_frame_last_sp_offset                 = interpreter_frame_sender_sp_offset - 1,
+    interpreter_frame_method_offset                  = interpreter_frame_last_sp_offset - 1,
+};
+
+inline Method** frame::interpreter_frame_method_addr() const {
+    return (Method**)addr_at(interpreter_frame_method_offset);
+}
+
+class frame {
+    intptr_t*   _fp; // frame pointer
+    
+    intptr_t* addr_at(int index) const             { return &fp()[index];    }
+    intptr_t*   fp() const { return _fp; }
+};
+```
+
+
 
 
