@@ -558,23 +558,86 @@ void Thread::print_on(outputStream* st, bool print_extended_info) const {
 
 ```c++
 void JavaThread::print_stack_on(outputStream* st) {
+    // 线程当前帧对象，或者或栈顶
     vframe* start_vf = last_java_vframe(&reg_map);
     int count = 0;
+    // 从栈顶开始遍历， f->sender() 用于查找上一帧
     for (vframe* f = start_vf; f != NULL; f = f->sender()) {
         if (f->is_java_frame()) {
+            // vframe 转换 为 javaVFrame
             javaVFrame* jvf = javaVFrame::cast(f);
+            // 打印当前帧信息
             java_lang_Throwable::print_stack_element(st, jvf->method(), jvf->bci());
             if (JavaMonitorsInStackTrace) {
+                // 如果还需要打印管程的信息，打印当前栈帧持有的锁信息
                 jvf->print_lock_info_on(st, count);
             }
         }
+        // 记录栈帧深度
         count++;
         if (MaxJavaStackTraceDepth > 0 && MaxJavaStackTraceDepth == count) return;
     }
 }
 
+```
+
+```c++
+void java_lang_Throwable::print_stack_element(outputStream *st, const methodHandle& method, int bci) {
+    Handle mirror (Thread::current(),  method->method_holder()->java_mirror());
+    int method_id = method->orig_method_idnum();
+    int version = method->constants()->version();
+    print_stack_element_to_stream(st, mirror, method_id, version, bci, method->name());
+}
+
+static void print_stack_element_to_stream(outputStream* st, Handle mirror, int method_id,
+                                          int version, int bci, Symbol* name) {
+    char* buf = NEW_RESOURCE_ARRAY(char, buf_len + 64);
+    // 格式如：at kotlin.concurrent.ThreadsKt$thread$thread$1.run(
+    // 其中 kotlin.concurrent.ThreadsKt$thread$thread$1 为类名，
+    // run 为 method_name
+    sprintf(buf, "\tat %s.%s(", klass_name, method_name);
+    if (module_name != NULL) {
+        // 格式如：at java.lang.Thread.sleep(java.base@11.0.14.1/
+        if (module_version != NULL) {
+            sprintf(buf + (int)strlen(buf), "%s@%s/", module_name, module_version);
+        } else {
+            sprintf(buf + (int)strlen(buf), "%s/", module_name);
+        }
+    }
+    if (!version_matches(method, version)) {
+        strcat(buf, "Redefined)");
+    } else {
+        int line_number = Backtrace::get_line_number(method, bci);
+        if (line_number == -2) {
+            strcat(buf, "Native Method)");
+        } else {
+            if (source_file_name != NULL && (line_number != -1)) {
+                sprintf(buf + (int)strlen(buf), "%s:%d)", source_file_name, line_number);
+            } else if (source_file_name != NULL) {
+                sprintf(buf + (int)strlen(buf), "%s)", source_file_name);
+            } else {
+                sprintf(buf + (int)strlen(buf), "Unknown Source)");
+            }
+            CompiledMethod* nm = method->code();
+            // 开发模式专用
+            if (WizardMode && nm != NULL) {
+                sprintf(buf + (int)strlen(buf), "(nmethod " INTPTR_FORMAT ")", (intptr_t)nm);
+            }
+        }
+    }
+    st->print_cr("%s", buf);
+}
+```
+
+## java 的栈结构
+
+### 最后一帧
+
+```c++
 javaVFrame* JavaThread::last_java_vframe(RegisterMap *reg_map) {
+    // 栈顶
     frame f = last_frame();
+    // 下面的作用是从栈顶开始，找到一个java的栈帧，并转换为 javaVFrame
     for (vframe* vf = vframe::new_vframe(&f, reg_map, this); vf; vf = vf->sender()) {
         if (vf->is_java_frame()) return javaVFrame::cast(vf);
     }
@@ -585,12 +648,45 @@ javaVFrame* JavaThread::last_java_vframe(RegisterMap *reg_map) {
 ```c++
 class JavaThread: public Thread {
     JavaFrameAnchor _anchor;
+    // 获取最后一帧
     frame last_frame() {
         _anchor.make_walkable(this);
         return pd_last_frame();
     }
 };
 
+
+```
+
+#### make_walkable
+
+```c++
+void JavaFrameAnchor::make_walkable(JavaThread* thread) {
+    if (walkable()) return;
+    capture_last_Java_pc();
+}
+
+void JavaFrameAnchor::capture_last_Java_pc() {
+    _last_Java_pc = (address)_last_Java_sp[-1];
+}
+```
+
+```c++
+class JavaFrameAnchor {
+    intptr_t* volatile _last_Java_sp;
+    volatile  address _last_Java_pc;
+    // x86 架构相关 
+    // FP value associated with _last_Java_sp:
+    intptr_t* volatile        _last_Java_fp;
+    bool walkable(void) {
+        return _last_Java_sp != NULL && _last_Java_pc != NULL; 
+    }
+};
+```
+
+#### pd_last_frame
+
+```c++
 frame JavaThread::pd_last_frame() {
     return frame(_anchor.last_Java_sp(), _anchor.last_Java_fp(), _anchor.last_Java_pc());
 }
@@ -631,52 +727,7 @@ inline void frame::init(intptr_t* sp, intptr_t* fp, address pc) {
 }
 ```
 
-#### java 栈帧
-
-```c++
-class JavaFrameAnchor {
-    intptr_t* volatile _last_Java_sp;
-    volatile  address _last_Java_pc;
-    // x86 架构相关 
-    // FP value associated with _last_Java_sp:
-    intptr_t* volatile        _last_Java_fp;
-    bool walkable(void) {
-        return _last_Java_sp != NULL && _last_Java_pc != NULL; 
-    }
-};
-```
-
-```c++
-void JavaFrameAnchor::make_walkable(JavaThread* thread) {
-    if (walkable()) return;
-    capture_last_Java_pc();
-}
-
-void JavaFrameAnchor::capture_last_Java_pc() {
-    _last_Java_pc = (address)_last_Java_sp[-1];
-}
-```
-
-```c++
-vframe* vframe::new_vframe(const frame* f, const RegisterMap* reg_map, JavaThread* thread) {
-    if (f->is_interpreted_frame()) {
-        return new interpretedVFrame(f, reg_map, thread);
-    }
-    CodeBlob* cb = f->cb();
-    if (cb != NULL) {
-        if (cb->is_compiled()) {
-            CompiledMethod* nm = (CompiledMethod*)cb;
-            return new compiledVFrame(f, reg_map, thread, nm);
-        }
-        if (f->is_runtime_frame()) {
-            RegisterMap temp_map = *reg_map;
-            frame s = f->sender(&temp_map);
-            return new_vframe(&s, &temp_map, thread);
-        }
-    }
-    return new externalVFrame(f, reg_map, thread);
-}
-```
+### 遍历上一帧
 
 ```c++
 vframe* vframe::sender() const {
@@ -687,3 +738,40 @@ vframe* vframe::sender() const {
     return vframe::new_vframe(&s, &temp_map, thread());
 }
 ```
+
+### 栈帧的分类
+
+```c++
+vframe* vframe::new_vframe(const frame* f, const RegisterMap* reg_map, JavaThread* thread) {
+    if (f->is_interpreted_frame()) {
+        // java 解释执行的栈帧
+        return new interpretedVFrame(f, reg_map, thread);
+    }
+    CodeBlob* cb = f->cb();
+    if (cb != NULL) {
+        // 代码块不为空
+        if (cb->is_compiled()) {
+            // 只要是被编译后的方法，或者执行过 AOT 的方法，都被视为编译后的代码
+            CompiledMethod* nm = (CompiledMethod*)cb;
+            // java 编译后的栈帧
+            return new compiledVFrame(f, reg_map, thread, nm);
+        }
+        if (f->is_runtime_frame()) {
+            RegisterMap temp_map = *reg_map;
+            frame s = f->sender(&temp_map);
+            // 非java栈帧
+            return new_vframe(&s, &temp_map, thread);
+        }
+    }
+    // 非 java栈帧
+    return new externalVFrame(f, reg_map, thread);
+}
+
+bool frame::is_interpreted_frame() const  {
+    // 由于 pc 指向的是当前栈帧执行的下一条指令地址，
+    // 只要指令的地址范围在解释器产生的代码范围内，就说明是解释执行产生的栈帧
+    return Interpreter::contains(pc());
+}
+```
+
+
