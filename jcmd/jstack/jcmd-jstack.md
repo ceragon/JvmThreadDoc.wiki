@@ -512,7 +512,9 @@ void JavaThread::print_on(outputStream *st, bool print_extended_info) const {
     st->print("prio=%d ", java_lang_Thread::priority(thread_oop));
     // 打印额外信息
     Thread::print_on(st, print_extended_info);
+    // 线程的 sp 指针地址
     st->print_cr("[" INTPTR_FORMAT "]", (intptr_t)last_Java_sp() & ~right_n_bits(12));
+    // java 的线程状态
     st->print_cr("   java.lang.Thread.State: %s", java_lang_Thread::thread_status_name(thread_oop));
     if (is_Compiler_thread()) {
         CompileTask *task = ((CompilerThread*)this)->task();
@@ -552,6 +554,136 @@ void Thread::print_on(outputStream* st, bool print_extended_info) const {
 }
 ```
 
-```c++
+#### 打印线程的栈信息
 
+```c++
+void JavaThread::print_stack_on(outputStream* st) {
+    vframe* start_vf = last_java_vframe(&reg_map);
+    int count = 0;
+    for (vframe* f = start_vf; f != NULL; f = f->sender()) {
+        if (f->is_java_frame()) {
+            javaVFrame* jvf = javaVFrame::cast(f);
+            java_lang_Throwable::print_stack_element(st, jvf->method(), jvf->bci());
+            if (JavaMonitorsInStackTrace) {
+                jvf->print_lock_info_on(st, count);
+            }
+        }
+        count++;
+        if (MaxJavaStackTraceDepth > 0 && MaxJavaStackTraceDepth == count) return;
+    }
+}
+
+javaVFrame* JavaThread::last_java_vframe(RegisterMap *reg_map) {
+    frame f = last_frame();
+    for (vframe* vf = vframe::new_vframe(&f, reg_map, this); vf; vf = vf->sender()) {
+        if (vf->is_java_frame()) return javaVFrame::cast(vf);
+    }
+    return NULL;
+}
+```
+
+```c++
+class JavaThread: public Thread {
+    JavaFrameAnchor _anchor;
+    frame last_frame() {
+        _anchor.make_walkable(this);
+        return pd_last_frame();
+    }
+};
+
+frame JavaThread::pd_last_frame() {
+    return frame(_anchor.last_Java_sp(), _anchor.last_Java_fp(), _anchor.last_Java_pc());
+}
+```
+
+```c++
+class frame {
+    intptr_t* _sp; // stack pointer (from Thread::last_Java_sp)
+    address   _pc; // program counter (the next instruction after the call)
+    CodeBlob* _cb; // CodeBlob that "owns" pc
+    enum deopt_state {
+        not_deoptimized,
+        is_deoptimized,
+        unknown
+    };
+    deopt_state _deopt_state;
+};
+
+inline frame::frame(intptr_t* sp, intptr_t* fp, address pc) {
+    init(sp, fp, pc);
+}
+
+inline void frame::init(intptr_t* sp, intptr_t* fp, address pc) {
+    _sp = sp;
+    _unextended_sp = sp;
+    _fp = fp;
+    _pc = pc;
+    _cb = CodeCache::find_blob(pc);
+    address original_pc = CompiledMethod::get_deopt_original_pc(this);
+    if (original_pc != NULL) {
+        // 说明这一帧对应的方法已经被 jit 优化过了
+        _pc = original_pc;
+        _deopt_state = is_deoptimized;
+    } else {
+        // 还处于解释执行阶段
+        _deopt_state = not_deoptimized;
+    }
+}
+```
+
+#### java 栈帧
+
+```c++
+class JavaFrameAnchor {
+    intptr_t* volatile _last_Java_sp;
+    volatile  address _last_Java_pc;
+    // x86 架构相关 
+    // FP value associated with _last_Java_sp:
+    intptr_t* volatile        _last_Java_fp;
+    bool walkable(void) {
+        return _last_Java_sp != NULL && _last_Java_pc != NULL; 
+    }
+};
+```
+
+```c++
+void JavaFrameAnchor::make_walkable(JavaThread* thread) {
+    if (walkable()) return;
+    capture_last_Java_pc();
+}
+
+void JavaFrameAnchor::capture_last_Java_pc() {
+    _last_Java_pc = (address)_last_Java_sp[-1];
+}
+```
+
+```c++
+vframe* vframe::new_vframe(const frame* f, const RegisterMap* reg_map, JavaThread* thread) {
+    if (f->is_interpreted_frame()) {
+        return new interpretedVFrame(f, reg_map, thread);
+    }
+    CodeBlob* cb = f->cb();
+    if (cb != NULL) {
+        if (cb->is_compiled()) {
+            CompiledMethod* nm = (CompiledMethod*)cb;
+            return new compiledVFrame(f, reg_map, thread, nm);
+        }
+        if (f->is_runtime_frame()) {
+            RegisterMap temp_map = *reg_map;
+            frame s = f->sender(&temp_map);
+            return new_vframe(&s, &temp_map, thread);
+        }
+    }
+    return new externalVFrame(f, reg_map, thread);
+}
+```
+
+```c++
+vframe* vframe::sender() const {
+    RegisterMap temp_map = *register_map();
+    if (_fr.is_entry_frame() && _fr.is_first_frame()) return NULL;
+    frame s = _fr.real_sender(&temp_map);
+    if (s.is_first_frame()) return NULL;
+    return vframe::new_vframe(&s, &temp_map, thread());
+}
 ```
