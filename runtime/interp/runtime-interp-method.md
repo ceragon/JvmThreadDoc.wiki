@@ -191,19 +191,20 @@ address TemplateInterpreterGenerator::generate_normal_entry(bool synchronized) {
 
 ### generate_fixed_frame
 
-| 索引   | 大小  | 名称                  | 作用                   |
-|------|-----|---------------------|----------------------|
-| 0    | 8   | save rax            | 保存返回地址               |
-| 1    | 8   | save rbp            | 保存栈帧的基址              |
-| 2    | 8   | save rbcp(r13)      | 保存调用者的 rsp           |
-| 3    | 8   | NULL_WORD           | 占位                   |
-| 4    | 8   | Method*             | 保存方法对象的地址            |
-| 5    | 8   | java mirror         | 方法所在的java class 对象地址 |
-| 6    | 8   | method data         | 代码的首地址               |
-| 7    | 8   | constant pool cache | 常量池的cache            |
-| 8    | 8   | locals pointer      | 局部变量表的地址             |
-| 9    | 8   | codes               | 代码地址                 |
-| 10   | 8   | rsp                 | 栈底的地址                |
+| 索引  | 大小  | 名称                  | 作用                   |
+|-----|-----|---------------------|----------------------|
+| 0   | 8   | save rax            | 保存返回地址               |
+| 1   | 8   | save rbp            | 保存栈帧的基址              |
+| === | =   | ===                 | ===                  |
+| 1   | 8   | save rbcp(r13)      | 保存调用者的 rsp           |
+| 2   | 8   | NULL_WORD           | 占位                   |
+| 3   | 8   | Method*             | 保存方法对象的地址            |
+| 4   | 8   | java mirror         | 方法所在的java class 对象地址 |
+| 5   | 8   | method data         | 代码的首地址               |
+| 6   | 8   | constant pool cache | 常量池的cache            |
+| 7   | 8   | locals pointer      | 局部变量表的地址             |
+| 8   | 8   | codes               | 代码地址                 |
+| 9   | 8   | rsp                 | 栈底的地址                |
 
 ```c++
 void TemplateInterpreterGenerator::generate_fixed_frame(bool native_call) {
@@ -479,6 +480,109 @@ void TemplateTable::iop2(Operation op) {
             __ subl (rax, rdx); 
             break;
     }
+}
+```
+
+### ireturn
+
+```c++
+void TemplateTable::_return(TosState state) {
+    if (SafepointMechanism::uses_thread_local_poll() && _desc->bytecode() != Bytecodes::_return_register_finalizer) {
+        // 安全点检查
+        Label no_safepoint;
+        // r15_thread 中存储了当前线程对象的地址
+        // polling_page_offset 当前的 _polling_page 地址
+        // SafepointMechanism::poll_bit() = 8 == 1000
+        __ testb(Address(r15_thread, Thread::polling_page_offset()), 
+                 SafepointMechanism::poll_bit());
+        // 如果相等，说明没有进入安全点，就跳转到 no_safepoint
+        __ jcc(Assembler::zero, no_safepoint);
+        // 将当前的状态压栈
+        __ push(state);
+        // 调用 vm 的方法 at_safepoint
+        __ call_VM(noreg, CAST_FROM_FN_PTR(address,
+                                    InterpreterRuntime::at_safepoint));
+        // 出栈
+        __ pop(state);
+        __ bind(no_safepoint);
+    }
+    if (state == itos) {
+        // 返回值是 int，所以需要对高4字节清0
+        __ narrow(rax);
+    }
+    // rbcp 存储的是当前(方法中)字节码(ireturn)的首地址
+    __ remove_activation(state, rbcp);
+    // 跳转到某个地方
+    __ jmp(rbcp);
+}
+```
+
+```c++
+void InterpreterMacroAssembler::remove_activation(
+        TosState state,
+        Register ret_addr,
+        bool throw_monitor_exception,
+        bool install_monitor_exception,
+        bool notify_jvmdi) {
+    Label unlocked;
+    bind(no_unlock);
+    // rbp 栈帧的基址， interpreter_frame_sender_sp 调用者的栈地址
+    // rbx : 记录调用者的栈地址
+    movptr(rbx, Address(rbp, frame::interpreter_frame_sender_sp_offset * wordSize));
+    leave();
+    // 弹出栈数据到 rbcp 对应寄存器
+    pop(ret_addr);
+    // rsp指针指向调用者的栈指针
+    mov(rsp, rbx);
+}
+```
+
+```c++
+void MacroAssembler::call_VM(Register oop_result,
+                             address entry_point,
+                             bool check_exceptions) {
+    call_VM_helper(oop_result, entry_point, 0, check_exceptions);
+}
+
+void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, int number_of_arguments, bool check_exceptions) {
+    // We've pushed one address, correct last_Java_sp
+    // rax 中记录 rsp 的值
+    lea(rax, Address(rsp, wordSize));
+    call_VM_base(oop_result, noreg, rax, entry_point, number_of_arguments, check_exceptions);
+}
+
+void MacroAssembler::call_VM_base(Register oop_result,
+                                  Register java_thread,
+                                  Register last_java_sp,
+                                  address  entry_point,
+                                  int      number_of_arguments,
+                                  bool     check_exceptions) {
+    if (!java_thread->is_valid()) {
+        java_thread = r15_thread;
+    }
+    if (!last_java_sp->is_valid()) {
+        // last_java_sp = rax 
+    }
+    // 将线程对象的地址作为参数1
+    mov(c_rarg0, r15_thread);
+    // java_thread: 当前线程对象的地址 
+    // last_java_sp: 就是当前 rsp 的地址
+    // rbp: 栈帧的基址
+    set_last_Java_frame(java_thread, last_java_sp, rbp, NULL);
+}
+
+void MacroAssembler::set_last_Java_frame(Register java_thread,
+                                         Register last_java_sp,
+                                         Register last_java_fp,
+                                         address  last_java_pc) {
+    // last_java_fp： 也就是 rbp 的值，栈帧的基址
+    if (last_java_fp->is_valid()) {
+        // 将栈帧的基址存储到线程对象的 _last_java_fp 字段
+        movptr(Address(java_thread, JavaThread::last_Java_fp_offset()), last_java_fp);
+    }
+    // last_java_sp: 也就是当前栈顶的值
+    // 将栈顶的地址存储到线程对象的 _last_java_sp 字段
+    movptr(Address(java_thread, JavaThread::last_Java_sp_offset()), last_java_sp);
 }
 ```
 
