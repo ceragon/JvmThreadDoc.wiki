@@ -264,7 +264,7 @@ void TemplateInterpreterGenerator::generate_fixed_frame(bool native_call) {
     // set expression stack bottom
     __ movptr(Address(rsp, 0), rsp);
 }
-
+//region
 void MacroAssembler::enter() {
     push(rbp);
     mov(rbp, rsp);
@@ -284,6 +284,7 @@ void MacroAssembler::load_mirror(Register mirror, Register method, Register tmp)
     movptr(mirror, Address(mirror, mirror_offset));
     resolve_oop_handle(mirror, tmp);
 }
+//endregion
 ```
 
 ### dispatch_next
@@ -341,7 +342,103 @@ void InterpreterMacroAssembler::dispatch_base(TosState state,
 }
 ```
 
-## lea
+## 字节码执行
+
+执行下一个字节码之前，寄存器的状态
+
+| 寄存器  | jvm 别名    | 状态               |
+|------|-----------|------------------|
+| rbx  |           | 字节码的值            |
+| rbp  |           | 方法栈帧的基址          |
+| r13  | rbcp      | 下一个字节码的地址(方法中)   |
+| r14  | rlocals   | 局部变量表的地址         |
+| ===  | =====     | ====             |
+| r10  | rscratch1 | 字节码 native 代码的起始 |
+| rsp  |           | 目前指向了方法栈帧的底部     |
+| rdx  |           | 方法内常量池的地址        |
+| rcx  |           | 参数的个数            |
+
+### iconst
+
+```c++
+void TemplateTable::iconst(int value) {
+    if (value == 0) {
+        __ xorl(rax, rax);
+    } else {
+        __ movl(rax, value);
+    }
+}
+```
+
+### dup
+
+```c++
+void TemplateTable::dup() {
+    // 加载栈上一个数据到 rax中，数据的地址是 rsp + 0
+    __ load_ptr(0, rax);
+    // 再将 rax 中的值压栈
+    __ push_ptr(rax);
+    // stack: ..., a, a
+}
+
+void InterpreterMacroAssembler::load_ptr(int n, Register val) {
+    movptr(val, Address(rsp, Interpreter::expr_offset_in_bytes(n)));
+}
+```
+
+### iload & istore
+
+```c++
+void TemplateTable::iload(int n) {
+    // 将 局部变量表 n 号 slot 的值保存到 rax 中
+    __ movptr(rax, iaddress(n));
+}
+static inline Address iaddress(int n) {
+    // rlocals: 局部变量表的基址
+    // 后面的参数是 n 号 slot 对应的偏移
+    return Address(rlocals, Interpreter::local_offset_in_bytes(n));
+}
+
+```
+
+```c++
+void TemplateTable::istore() {
+    locals_index(rbx);
+    __ movl(iaddress(rbx), rax);   
+}
+static inline Address iaddress(Register r) {
+    return Address(rlocals, r, Address::times_ptr);
+}
+```
+
+
+### iadd
+
+```c++
+void TemplateTable::iop2(Operation op) {
+    switch (op) {
+        case add  :                    
+            // 出栈一个值到 rdx 中
+            __ pop_i(rdx);
+            // 将 rax 中的值和 rdx 的值相加
+            __ addl (rax, rdx); 
+            break;
+        case sub  : 
+            // 明显看出 rax 是操作数栈的顶
+            // 先把栈顶保存到  rdx 中
+            __ movl(rdx, rax); 
+            // 弹出栈顶的值到 rax 中
+            __ pop_i(rax);
+            // 相减并保存到 rax 中
+            __ subl (rax, rdx); 
+            break;
+    }
+}
+```
+
+## 工具方法
+
+### lea
 
 ```c++
 void Assembler::lea(Register dst, Address src) {
@@ -373,7 +470,7 @@ void Assembler::emit_operand(Register reg, Register base, Register index,
 }
 ```
 
-## link method
+### link method
 
 ```c++
 void Method::link_method(const methodHandle& h_method, TRAPS) {
@@ -419,7 +516,7 @@ static address    entry_for_kind(MethodKind k)                {
 }
 ```
 
-### 调用
+#### 调用
 
 遍历一个类的所有方法，并进行链接
 
