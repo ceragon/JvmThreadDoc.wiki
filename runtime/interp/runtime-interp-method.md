@@ -344,6 +344,7 @@ void InterpreterMacroAssembler::dispatch_base(TosState state,
 
 ## 字节码执行
 
+
 执行下一个字节码之前，寄存器的状态
 
 | 寄存器  | jvm 别名    | 状态               |
@@ -357,6 +358,20 @@ void InterpreterMacroAssembler::dispatch_base(TosState state,
 | rsp  |           | 目前指向了方法栈帧的底部     |
 | rdx  |           | 方法内常量池的地址        |
 | rcx  |           | 参数的个数            |
+
+### 字节码的尾部
+
+每个字节码的尾部，都会填充一段代码，用于跳转到下一个字节码。对应的方法是 dispatch_next
+
+```c++
+void TemplateInterpreterGenerator::generate_and_dispatch(Template* t, TosState tos_out) {
+    t->generate(_masm);
+    __ dispatch_epilog(tos_out, step);
+}
+void InterpreterMacroAssembler::dispatch_epilog(TosState state, int step) {
+    dispatch_next(state, step);
+}
+```
 
 ### iconst
 
@@ -404,9 +419,20 @@ static inline Address iaddress(int n) {
 ```c++
 void TemplateTable::istore() {
     locals_index(rbx);
+    // 将 rax 存到 slot index 对应位置
+    // slot index 是从字节码的位置取出来的
     __ movl(iaddress(rbx), rax);   
 }
+void TemplateTable::locals_index(Register reg, int offset) {
+    // bcp 当前字节码的地址（Method 中的字节码）
+    // 将字节码的值存到 rbx 寄存器中
+    __ load_unsigned_byte(reg, at_bcp(offset));
+    // 对寄存器求补码
+    __ negptr(reg);
+}
 static inline Address iaddress(Register r) {
+    // r(rbx) 中存的局部变量表的 slot index
+    // 返回 slot index 对应的地址
     return Address(rlocals, r, Address::times_ptr);
 }
 ```
