@@ -365,11 +365,31 @@ void InterpreterMacroAssembler::dispatch_base(TosState state,
 
 ```c++
 void TemplateInterpreterGenerator::generate_and_dispatch(Template* t, TosState tos_out) {
+    int step = 0;
+    if (!t->does_dispatch()) {
+        // 所谓的 step 就是字节码的长度
+        step = t->is_wide() ?
+                Bytecodes::wide_length_for(t->bytecode()): 
+                Bytecodes::length_for(t->bytecode());
+    }
     t->generate(_masm);
     __ dispatch_epilog(tos_out, step);
 }
 void InterpreterMacroAssembler::dispatch_epilog(TosState state, int step) {
     dispatch_next(state, step);
+}
+
+void InterpreterMacroAssembler::dispatch_next(TosState state, int step, bool generate_poll) {
+    // load next bytecode
+    // _bcp_register(r13): 目前存储的是 codebase 的地址，且为当前字节码的首地址
+    // step 是当前字节码指令的长度
+    // rbx 中得到的就是下一个字节码的起始地址
+    load_unsigned_byte(rbx, Address(_bcp_register, step));
+    // 由于 _bcp_register 会存储下一条代码的地址，所以这里需要修改一下寄存器的值
+    // 最终 bcp 会记录下一个字节码的起始地址
+    increment(_bcp_register, step);
+    // 跳转到下一条指令执行
+    dispatch_base(state, Interpreter::dispatch_table(state), true, generate_poll);
 }
 ```
 
