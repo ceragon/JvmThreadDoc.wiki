@@ -38,7 +38,7 @@
 | r10 | 调用者保存   |         | rscratch1    |                       | 10  |
 | r11 | 调用者保存   |         | rscratch2    |                       | 11  |
 | r12 | 被调用者保存  |         | r12_heapbase |                       | 12  |
-| r13 | 被调用者保存  |         | bcp          |                       | 13  |
+| r13 | 被调用者保存  |         | bcp          | 解释执行的返回地址             | 13  |
 | r13 | 被调用者保存  |         | locals       | 存储局部变量表的地址            | 14  |
 | r15 | 被调用者保存  |         | r15_thread   | 存储当前线程的JavaThread对象地址 | 15  |
 
@@ -409,7 +409,9 @@ void InterpreterMacroAssembler::call_VM_leaf_base(address entry_point,
                                                   int number_of_arguments) {
     {
         Label L;
+        // 比较一下栈帧的 frame_last_sp 位置是否为空
         cmpptr(Address(rbp, frame::interpreter_frame_last_sp_offset * wordSize), (int32_t)NULL_WORD);
+        // 为空就跳转到 L 处执行
         jcc(Assembler::equal, L);
         stop("InterpreterMacroAssembler::call_VM_leaf_base:"
              " last_sp != NULL");
@@ -420,6 +422,7 @@ void InterpreterMacroAssembler::call_VM_leaf_base(address entry_point,
 
 void MacroAssembler::call_VM_leaf_base(address entry_point, int num_args) {
     Label L, E;
+    // Align stack if necessary
     testl(rsp, 15);
     jcc(Assembler::zero, L);
     subq(rsp, 8);
@@ -434,7 +437,17 @@ void MacroAssembler::call_VM_leaf_base(address entry_point, int num_args) {
     }
     bind(E);
 }
+// 用于生成 call 的机器码
+void MacroAssembler::call(AddressLiteral entry) {
+    if (reachable(entry)) {    
+        Assembler::call_literal(entry.target(), entry.rspec());
+    } else {
+        lea(rscratch1, entry);
+        Assembler::call(rscratch1);
+    }
+}
 ```
+
 
 ### get_vm_result
 
@@ -506,4 +519,27 @@ void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, in
 }
 ```
 
+### resolve_from_cache
+
+```c++
+void InterpreterRuntime::resolve_from_cache(JavaThread* thread, Bytecodes::Code bytecode) {
+    switch (bytecode) {
+        case Bytecodes::_invokespecial:
+            resolve_invoke(thread, bytecode);
+            break;
+    }
+}
+
+void InterpreterRuntime::resolve_invoke(JavaThread* thread, Bytecodes::Code bytecode) {
+    LastFrameAccessor last_frame(thread);
+    if (bytecode == Bytecodes::_invokevirtual || bytecode == Bytecodes::_invokeinterface ||
+            bytecode == Bytecodes::_invokespecial) {
+        methodHandle m(thread, last_frame.method());
+        Bytecode_invoke call(m, last_frame.bci());
+        Symbol* signature = call.signature();
+        receiver = Handle(thread, last_frame.callee_receiver(signature));
+    }
+    
+}
+```
 

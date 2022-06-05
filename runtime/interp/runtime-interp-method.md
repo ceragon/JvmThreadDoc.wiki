@@ -1,0 +1,435 @@
+# 解释执行时方法的生成
+
+```c++
+jint Threads::create_vm(JavaVMInitArgs* args, bool* canTryAgain) {
+    jint status = init_globals();
+}
+```
+
+```c++
+jint init_globals() {
+    interpreter_init();        // before any methods loaded
+}
+
+void interpreter_init() {
+    Interpreter::initialize();    
+}
+```
+
+```c++
+class AbstractInterpreter: AllStatic {
+    static StubQueue* _code;  // the interpreter code (codelets)
+};
+void TemplateInterpreter::initialize() {
+    TemplateTable::initialize();
+    int code_size = InterpreterCodeSize;
+    _code = new StubQueue(new InterpreterCodeletInterface, code_size, NULL,
+                          "Interpreter");
+    TemplateInterpreterGenerator g(_code);
+}
+```
+
+```c++
+TemplateInterpreterGenerator::TemplateInterpreterGenerator(StubQueue* _code): AbstractInterpreterGenerator(_code) {
+    generate_all();
+}
+
+static address    _entry_table[number_of_method_entries];     // entry points for a given method
+
+void TemplateInterpreterGenerator::generate_all() {
+//    method_entry(zerolocals)
+    {
+        CodeletMark cm(_masm, "method entry point (kind = " "zerolocals" ")");
+        Interpreter::_entry_table[Interpreter::zerolocals] = generate_method_entry(Interpreter::zerolocals);
+        Interpreter::update_cds_entry_table(Interpreter::zerolocals);
+    }
+}
+
+static address    entry_for_kind(MethodKind k) {
+    return _entry_table[k];
+}
+
+address TemplateInterpreterGenerator::generate_method_entry(
+                                        AbstractInterpreter::MethodKind kind) {
+    bool native = false;
+    bool synchronized = false;
+    address entry_point = NULL;
+    if (native) {
+    } else {
+        entry_point = Interpreter::entry_for_kind(synchronized ? Interpreter::zerolocals_synchronized : Interpreter::zerolocals);
+        // 避免重复生成
+        if (entry_point == NULL) {
+            entry_point = generate_normal_entry(synchronized);
+        }
+    }
+    return entry_point;
+}
+```
+
+## generate_normal_entry
+
+```c++
+static const Register rbcp     = r13;
+static const Register rlocals  = r14;
+
+address TemplateInterpreterGenerator::generate_normal_entry(bool synchronized) {
+    address entry_point = __ pc();        
+    // 方法的常亮信息
+    const Address constMethod(rbx, Method::const_offset());
+    // 方法的权限标志
+    const Address access_flags(rbx, Method::access_flags_offset());
+    // 参数数量，在常亮中记录
+    const Address size_of_parameters(rdx,
+                                   ConstMethod::size_of_parameters_offset());
+    // 局部变量表的大小，在常亮中记录
+    const Address size_of_locals(rdx, ConstMethod::size_of_locals_offset());
+    // rdx 中存储方法常亮信息的地址
+    __ movptr(rdx, constMethod);
+    // 加载参数数量到 rcx。注（参数个数是 rdx + ConstMethod::size_of_parameters_offset()）
+    __ load_unsigned_short(rcx, size_of_parameters);
+    // rdx 中存储局部变量表的大小。注（个数是 rdx + ConstMethod::size_of_locals_offset()）
+    __ load_unsigned_short(rdx, size_of_locals);
+    // 局部变量表大小 - 参数数量 = 可使用的局部变量大小
+    // rdx = rdx - rcx  (additional locals)
+    __ subl(rdx, rcx);
+    
+    generate_stack_overflow_check();
+    
+    // get return address
+    __ pop(rax);
+    
+    // compute beginning of parameters
+    // rsp: 栈指针
+    // rcx: 参数数量
+    // stackElementScale: 局部变量表元素的大小
+    // 最终地址是： rsp + rcx * 8 - 8
+    __ lea(rlocals, Address(rsp, rcx, Interpreter::stackElementScale(), -wordSize));
+    
+    // rdx - # of additional locals
+    // allocate space for locals
+    // explicitly initialize locals
+    // 通过压空数据到栈上来占位，用于局部变量表的空间申请
+    {
+        Label exit, loop;
+        __ testl(rdx, rdx);
+        // 如果 rdx == 0，跳转到 exit
+        __ jcc(Assembler::lessEqual, exit);
+        __ bind(loop);
+        // 压栈 8 字节，相当于占位
+        __ push((int) NULL_WORD);
+        // rdx--
+        __ decrementl(rdx);
+        // 如果 rdx > 0，跳转到 loop
+        __ jcc(Assembler::greater, loop);
+        __ bind(exit);
+    }
+    // 生成固定的帧
+    generate_fixed_frame(false);
+    // 将访问权限标志的地址存到 rax 中 
+    __ movl(rax, access_flags);
+    {
+        // 判断是否是一个 native 方法，当前是普通方法的调用点，不允许执行 native 方法
+        Label L;
+        __ testl(rax, JVM_ACC_NATIVE);
+        __ jcc(Assembler::zero, L);
+        __ stop("tried to execute native method as non-native");
+        __ bind(L);
+    }
+    {
+        // 不会为抽象方法生成调用点
+        Label L;
+        __ testl(rax, JVM_ACC_ABSTRACT);
+        __ jcc(Assembler::zero, L);
+        __ stop("tried to execute abstract method in interpreter");
+        __ bind(L);
+    }
+    const Register thread = r15_thread;
+    if (synchronized) {
+    } else {
+        {
+            // 确认一下当前方法没有被 synchronized 修饰
+            Label L;
+            __ movl(rax, access_flags);
+            __ testl(rax, JVM_ACC_SYNCHRONIZED);
+            __ jcc(Assembler::zero, L);
+            __ stop("method needs synchronization");
+            __ bind(L);
+        }
+    }
+    {
+        // 没太看懂，monitor_block_top 的值需要是当前 rsp 的值
+        Label L;
+        const Address monitor_block_top (rbp,
+                     frame::interpreter_frame_monitor_block_top_offset * wordSize);
+        __ movptr(rax, monitor_block_top);
+        __ cmpptr(rax, rsp);
+        __ jcc(Assembler::equal, L);
+        __ stop("broken stack frame setup in interpreter");
+        __ bind(L);
+    }
+    
+    // jvmti support
+    __ notify_method_entry();
+    
+    // 执行下一个指令？
+    __ dispatch_next(vtos);
+    
+    if (inc_counter) {
+        if (ProfileInterpreter) {
+            __ bind(profile_method);
+            __ call_VM(noreg, CAST_FROM_FN_PTR(address, InterpreterRuntime::profile_method));
+            __ set_method_data_pointer_for_bcp();
+            __ get_method(rbx);
+            __ jmp(profile_method_continue);
+        }
+        __ bind(invocation_counter_overflow);
+        generate_counter_overflow(continue_after_compile);
+    }
+    return entry_point;
+}
+```
+
+### generate_fixed_frame
+
+| 索引   | 大小  | 名称                  | 作用                   |
+|------|-----|---------------------|----------------------|
+| 0    | 8   | save rax            | 保存返回地址               |
+| 1    | 8   | save rbp            | 保存栈帧的基址              |
+| 2    | 8   | save rbcp(r13)      | 保存调用者的 rsp           |
+| 3    | 8   | NULL_WORD           | 占位                   |
+| 4    | 8   | Method*             | 保存方法对象的地址            |
+| 5    | 8   | java mirror         | 方法所在的java class 对象地址 |
+| 6    | 8   | method data         | 代码的首地址               |
+| 7    | 8   | constant pool cache | 常量池的cache            |
+| 8    | 8   | locals pointer      | 局部变量表的地址             |
+| 9    | 8   | codes               | 代码地址                 |
+| 10   | 8   | rsp                 | 栈底的地址                |
+
+```c++
+void TemplateInterpreterGenerator::generate_fixed_frame(bool native_call) {
+    //      rax: return address
+    //      rbx: Method*
+    //      r14/rdi: pointer to locals
+    //      r13/rsi: sender sp
+    //      rdx: cp cache
+    __ push(rax);        // save return address
+//    __ enter();          // save old & set new rbp
+    -- push(rbp);        // rbp 通常是栈基址
+    -- mov(rbp, rsp);    // 这样 rsp 会指向栈帧的起始地址
+    // 保存调用者的栈地址（保存被调用者寄存器 r13）
+    __ push(rbcp);       // set sender sp
+    // 占位
+    __ push((int)NULL_WORD); // leave last_sp as null
+    // 由于 rbx 是方法对象的基址，所以知道了方法常量信息的偏移之后就可以获取常量信息的指针
+    __ movptr(rbcp, Address(rbx, Method::const_offset()));      // get ConstMethod*
+    // 将方法常量信息中的代码信息的地址赋值到 r13
+    __ lea(rbcp, Address(rbcp, ConstMethod::codes_offset())); // get codebase
+    // 保存方法的地址
+    __ push(rbx);        // save Method*
+    // Get mirror and store it in the frame as GC root for this Method*
+    // rdx: cp cache。 rbx：方法的地址
+    // rdx 最终存储方法所在 java Class 对象的地址
+    __ load_mirror(rdx, rbx);
+    // 把 java Class 对象的地址压栈
+    __ push(rdx);
+    if (ProfileInterpreter) {
+        Label method_data_continue;
+        // rdx 存储方法数据的地址
+        __ movptr(rdx, Address(rbx, in_bytes(Method::method_data_offset())));
+        __ testptr(rdx, rdx);
+        // 如果 rdx 的值是0，就跳转到 method_data_continue
+        __ jcc(Assembler::zero, method_data_continue);
+        // 将rdx 设为数据的首地址
+        __ addptr(rdx, in_bytes(MethodData::data_offset()));
+        __ bind(method_data_continue);
+        __ push(rdx);      // set the mdp (method data pointer)
+    } else {
+        __ push(0);
+    }
+    // 反复复用 rdx 寄存器
+    // 记录 Method 常量对象的地址 
+    __ movptr(rdx, Address(rbx, Method::const_offset()));
+    // 记录常量的地址
+    __ movptr(rdx, Address(rdx, ConstMethod::constants_offset()));
+    // 记录缓存的 the cache holding interpreter runtime information
+    __ movptr(rdx, Address(rdx, ConstantPool::cache_offset_in_bytes()));
+    __ push(rdx); // set constant pool cache
+    __ push(rlocals); // set locals pointer
+    if (native_call) {
+        __ push(0); // no bcp
+    } else {
+        __ push(rbcp); // set bcp
+    }
+    __ push(0); // reserve word for pointer to expression stack bottom
+    // set expression stack bottom
+    __ movptr(Address(rsp, 0), rsp);
+}
+
+void MacroAssembler::enter() {
+    push(rbp);
+    mov(rbp, rsp);
+}
+
+void MacroAssembler::load_mirror(Register mirror, Register method, Register tmp) {
+    // mirror: rdx (cp cache)。 method: rbx
+    // get mirror : java/lang/Class instance mirroring this class
+    const int mirror_offset = in_bytes(Klass::java_mirror_offset());
+    // rdx 存储常量信息地址
+    movptr(mirror, Address(method, Method::const_offset()));
+    // rdx 存储常量池地址
+    movptr(mirror, Address(mirror, ConstMethod::constants_offset()));
+    // rdx 存储 _pool_holder; // the corresponding class
+    movptr(mirror, Address(mirror, ConstantPool::pool_holder_offset_in_bytes()));
+    // rdx 存储 java 类 Class 对象的地址
+    movptr(mirror, Address(mirror, mirror_offset));
+    resolve_oop_handle(mirror, tmp);
+}
+```
+
+### dispatch_next
+
+```c++
+void InterpreterMacroAssembler::dispatch_next(TosState state, int step, bool generate_poll) {
+    // load next bytecode
+    // _bcp_register(r13): 目前存储的是 codebase 的地址
+    // step 初始是0， 在这里表示索引，用于变址寻址
+    // 从指定位置加载一个字节，也就是加载一个字节码到 rbx 寄存器中
+    load_unsigned_byte(rbx, Address(_bcp_register, step));
+    // 由于 _bcp_register 会存储下一条代码的地址，所以这里需要修改一下寄存器的值
+    increment(_bcp_register, step);
+    
+    dispatch_base(state, Interpreter::dispatch_table(state), true, generate_poll);
+}
+```
+
+#### increment
+
+```c++
+class InterpreterMacroAssembler: public MacroAssembler {
+    void increment(Register reg, int value = 1) {
+        incrementq(reg, value); 
+    }
+    
+    void MacroAssembler::incrementq(Register reg, int value) {
+        if (value == min_jint) { addq(reg, value); return; }
+        if (value <  0) { decrementq(reg, -value); return; }
+        if (value == 0) {                        ; return; }
+        if (value == 1 && UseIncDec) { incq(reg) ; return; }
+        /* else */      { addq(reg, value)       ; return; }
+    }
+};
+```
+
+#### dispatch_base
+
+```c++
+void InterpreterMacroAssembler::dispatch_base(TosState state,
+                                              address* table,
+                                              bool verifyoop,
+                                              bool generate_poll) {
+    Label no_safepoint, dispatch;
+    bind(no_safepoint);
+    // 将转发表的地址存到 rscratch1(r10) 中
+    lea(rscratch1, ExternalAddress((address)table));
+    bind(dispatch);
+    // rbx 存储了字节码（字节码枚举的值）
+    // Address::times_8 用于表示单个字节码偏移占用的空间
+    // rscratch1 + (rbx * Address::times_8) 
+    // 组成的新地址就是一个字节码对应的native 代码对应的位置
+    // 跳转到字节码对应的代码的起始位置
+    jmp(Address(rscratch1, rbx, Address::times_8));
+}
+```
+
+## lea
+
+```c++
+void Assembler::lea(Register dst, Address src) {
+    leaq(dst, src);
+}
+
+void Assembler::leaq(Register dst, Address src) {
+    emit_operand(dst, src);
+}
+
+void Assembler::emit_operand(Register reg, Address adr,
+                             int rip_relative_correction) {
+    emit_operand(reg, adr._base, adr._index, adr._scale, adr._disp,
+               adr._rspec,
+               rip_relative_correction);
+}
+
+void Assembler::emit_operand(Register reg, Register base, Register index,
+                             Address::ScaleFactor scale, int disp,
+                             RelocationHolder const& rspec,
+                             int rip_relative_correction) {
+    // base = rsp
+    if (base->is_valid()) {
+        // index = rcx
+        if (index->is_valid()) {
+            // [base + index*scale + imm8]
+        }
+    }
+}
+```
+
+## link method
+
+```c++
+void Method::link_method(const methodHandle& h_method, TRAPS) {
+    if (is_shared()) {
+        address entry = Interpreter::entry_for_cds_method(h_method);
+    }
+    if (!is_shared()) {
+        address entry = Interpreter::entry_for_method(h_method);
+        set_interpreter_entry(entry);
+    }
+    (void) make_adapters(h_method, CHECK);
+}
+static address    _cds_entry_table[number_of_method_entries]; // entry points for methods in the CDS archive
+static address entry_for_cds_method(const methodHandle& m) {
+    MethodKind k = method_kind(m);
+    return _cds_entry_table[k];
+}
+
+static address    entry_for_method(const methodHandle& m)     {
+    return entry_for_kind(method_kind(m)); 
+}
+
+address Method::make_adapters(const methodHandle& mh, TRAPS) {
+    AdapterHandlerEntry* adapter = AdapterHandlerLibrary::get_adapter(mh);
+    if (mh->is_shared()) {
+    } else {
+        mh->set_adapter_entry(adapter);
+        mh->_from_compiled_entry = adapter->get_c2i_entry();
+    }
+    return adapter->get_c2i_entry();
+}
+```
+
+```c++
+AbstractInterpreter::MethodKind AbstractInterpreter::method_kind(const methodHandle& m) {
+    // Note: for now: zero locals for all non-empty methods
+    return zerolocals;
+}
+
+static address    _entry_table[number_of_method_entries];     // entry points for a given method
+static address    entry_for_kind(MethodKind k)                {
+    return _entry_table[k]; 
+}
+```
+
+### 调用
+
+遍历一个类的所有方法，并进行链接
+
+```c++
+void InstanceKlass::link_methods(TRAPS) {
+    int len = methods()->length();
+    for (int i = len-1; i >= 0; i--) {
+        methodHandle m(THREAD, methods()->at(i));
+        m->link_method(m, CHECK);
+    }
+}
+```
+
