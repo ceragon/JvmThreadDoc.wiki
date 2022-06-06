@@ -586,6 +586,107 @@ void MacroAssembler::set_last_Java_frame(Register java_thread,
 }
 ```
 
+### invokeSpecial
+
+```c++
+void TemplateTable::invokespecial(int byte_no) {
+    // get f1 Method*
+    // rbx 中会存储方法信息的地址，所以这里应该就是在加载地址到 rbx 中
+    prepare_invoke(byte_no, rbx, noreg,  rcx); 
+    // do the call
+    __ profile_call(rax);
+    __ profile_arguments_type(rax, rbx, rbcp, false);
+    __ jump_from_interpreted(rbx, rax);             
+}
+
+void TemplateTable::prepare_invoke(int byte_no,
+                                   Register method,  // linked method (or i-klass)
+                                   Register index,   // itable index, MethodType, etc.
+                                   Register recv,    // if caller wants to see it
+                                   Register flags    // if caller wants to test it
+                                   ) {
+    // method: rbx    
+    // index: none
+    // recv: rcx
+    // flags: none
+    // bcp 指向方法字节码序列中当前字节码的地址
+    const bool load_receiver       = (recv  != noreg);
+    if (flags == noreg)  flags = rdx;
+    __ save_bcp();
+    
+    load_invoke_cp_cache_entry(byte_no, method, index, flags, is_invokevirtual, false, is_invokedynamic);
+    
+    if (load_receiver) {
+        // 将 flag 信息存到 recv 中
+        __ movl(recv, flags);
+        // flag 中某些位表示参数个数
+        __ andl(recv, ConstantPoolCacheEntry::parameter_size_mask);
+        const int no_return_pc_pushed_yet = -1;  // argument slot correction before we push return address
+        const int receiver_is_at_end      = -1;  // back off one slot to get receiver
+        Address recv_addr = __ argument_address(recv, no_return_pc_pushed_yet + receiver_is_at_end);
+        __ movptr(recv, recv_addr);
+    }
+    // compute return type
+    __ shrl(flags, ConstantPoolCacheEntry::tos_state_shift);
+    {
+        const address table_addr = (address) Interpreter::invoke_return_entry_table_for(code);
+        ExternalAddress table(table_addr);
+        __ lea(rscratch1, table);
+        __ movptr(flags, Address(rscratch1, flags, Address::times_ptr));
+    }
+    __ push(flags);
+}
+
+void InterpreterMacroAssembler::jump_from_interpreted(Register method, Register temp) {
+//    prepare_to_jump_from_interpreted();
+    // set sender sp
+    lea(_bcp_register, Address(rsp, wordSize));
+    // record last_sp
+    movptr(Address(rbp, frame::interpreter_frame_last_sp_offset * wordSize), _bcp_register);
+    // 跳转到对应方法执行，执行的是方法的 entry 代码
+    jmp(Address(method, Method::from_interpreted_offset()));
+}
+```
+
+```c++
+void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
+                                               Register method,
+                                               Register itable_index,
+                                               Register flags,
+                                               bool is_invokevirtual,
+                                               bool is_invokevfinal, /*unused*/
+                                               bool is_invokedynamic) {
+    // method: rbx
+    // itable_index: none
+    // flags: none
+    const Register cache = rcx;
+    const Register index = rdx;
+    const int method_offset = in_bytes(
+                        ConstantPoolCache::base_offset() +
+                          ((byte_no == f2_byte)
+                           ? ConstantPoolCacheEntry::f2_offset()
+                           : ConstantPoolCacheEntry::f1_offset()));
+    size_t index_size = (is_invokedynamic ? sizeof(u4) : sizeof(u2));
+    // 对方法进行解析，并缓存
+    resolve_cache_and_index(byte_no, cache, index, index_size);
+    // 从缓存中加载方法信息
+    __ movptr(method, Address(cache, index, Address::times_ptr, method_offset));
+    if (itable_index != noreg) {
+    }
+    __ movl(flags, Address(cache, index, Address::times_ptr, flags_offset));
+}
+```
+
+```c++
+class InterpreterMacroAssembler: public MacroAssembler {
+    void save_bcp() {
+        // 将 bcp 的值保存到栈帧指定位置上
+        movptr(Address(rbp, frame::interpreter_frame_bcp_offset * wordSize), _bcp_register);
+    }
+};
+```
+
+
 ## 工具方法
 
 ### lea
