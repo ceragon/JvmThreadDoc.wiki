@@ -118,9 +118,131 @@ class InstanceKlass: public Klass {
 
 ## 逐步解析方法执行过程的栈变化
 
+发生调用时的栈结构
+
+| 序号  | 名称             | 作用                                                 |
+|-----|----------------|----------------------------------------------------|
+| 0   | rbp            | 栈帧基址                                               |
+| -2  | last sp        | 进行方法调用的时候，需要存储调用之前的 rsp 的值                         |
+| -8  | bcp            | 发生方法调用的时候，用于存储方法字节码序列中产生调用字节码的首地址，例如 invokeSpecial |
+|     | parameters     | 为调用下一个方法准备的参数，同时作为下一个方法局部变量表的起始                    |
+|     | return address | 方法结束时，会跳转到该地址执行，这里也相当于方法的出口(相较于入口)代码               |
+
+
+### 弹出返回地址
+
+| 序号  | 名称           | 作用                                                 |
+|-----|--------------|----------------------------------------------------|
+| 0   | rbp          | 栈帧基址                                               |
+| -2  | last sp      | 进行方法调用的时候，需要存储调用之前的 rsp 的值                         |
+| -8  | bcp          | 发生方法调用的时候，用于存储方法字节码序列中产生调用字节码的首地址，例如 invokeSpecial |
+|     | parameters   | 为调用下一个方法准备的参数，和局部变量表                               |
+
 ```c++
 address TemplateInterpreterGenerator::generate_normal_entry(bool synchronized) {
     __ pop(rax);
+}
+```
+
+### 局部变量表扩张
+
+| 序号  | 名称         | 作用                                                 |
+|-----|------------|----------------------------------------------------|
+| 0   | rbp        | 栈帧基址                                               |
+| -2  | last sp    | 进行方法调用的时候，需要存储调用之前的 rsp 的值                         |
+| -8  | bcp        | 发生方法调用的时候，用于存储方法字节码序列中产生调用字节码的首地址，例如 invokeSpecial |
+|     | parameters | 为调用下一个方法准备的参数，和局部变量表                               |
+|     | locals     | 额外的局部变量表空间                                         |
+
+```c++
+address TemplateInterpreterGenerator::generate_normal_entry(bool synchronized) {
+    // 方法对象的基址在 rbx 中
+    const Address constMethod(rbx, Method::const_offset());
+    // 将方法常量信息地址加载到 rdx 中
+    __ movptr(rdx, constMethod);
+    const Address size_of_parameters(rdx, ConstMethod::size_of_parameters_offset());
+    // 将方法常量信息中的参数个数加载到 rcx 中
+    __ load_unsigned_short(rcx, size_of_parameters);
+    const Address size_of_locals(rdx, ConstMethod::size_of_locals_offset());
+    // 加载局部变量表的大小到 rdx 中
+    __ load_unsigned_short(rdx, size_of_locals);
+    // rdx = rdx - rcx。也就是局部变量表大小 - 参数个数
+    // rdx: 额外的局部变量表大小
+    __ subl(rdx, rcx); 
+    {
+        Label exit, loop;
+        __ testl(rdx, rdx);
+        // 如果rdx变成了0，说明没有额外个数了
+        __ jcc(Assembler::lessEqual, exit); // do nothing if rdx <= 0
+        __ bind(loop);
+        // 压入一个空数据到栈上，用于扩充局部变量表
+        __ push((int) NULL_WORD); // initialize local variables
+        // rdx--
+        __ decrementl(rdx); // until everything initialized
+        // 只要还为证书，就跳转到 loop 处
+        __ jcc(Assembler::greater, loop);
+        __ bind(exit);
+    }
+}
+```
+
+### 栈帧的头部
+
+| 序号   | 名称                  | 作用                                                 |
+|------|---------------------|----------------------------------------------------|
+| 0    | save rbp            | 上一个方法的栈帧基址                                         |
+| -2   | last sp             | 进行方法调用的时候，需要存储调用之前的 rsp 的值，指向parameters 尾部         |
+| -8   | bcp                 | 发生方法调用的时候，用于存储方法字节码序列中产生调用字节码的首地址，例如 invokeSpecial |
+|      | parameters          | 为调用下一个方法准备的参数，和局部变量表                               |
+|      | locals              | 额外的局部变量表空间                                         |
+|      | return address      | 方法结束时，会跳转到该地址执行，这里也相当于方法的出口(相较于入口)代码               |
+| ===  | =======             | ================ 新方法开始 ===================         |
+| 0    | save rbp            | 保存上面方法的栈帧基址                                        |
+| -1   | save sender_sp      | 调用者的 sp，实际指向的是 parameters 的尾地址                     |
+| -2   | last_sp             | 预留了 last sp 的位置，调用方法之前会修改这个值                       |
+| -3   | method*             | 方法对象的首地址                                           |
+| -4   | mirror*             | 方法对象在堆中的实例，Class 对象                                |
+| -5   | mdp                 | 方法数据的指针，也就是字节码序列                                   |
+| -6   | constant pool cache | 常量池缓存的首地址                                          |
+| -7   | locals pointer      | 局部变量表的指针, 指向 parameters 的首地址                       |
+| -8   | byte code pointer   | 方法中字节码的序列的首地址                                      |
+| -9   | stack bottom        | 栈的底部                                               |
+
+
+```c++
+address TemplateInterpreterGenerator::generate_normal_entry(bool synchronized) {
+    generate_fixed_frame(false);
+}
+
+void TemplateInterpreterGenerator::generate_fixed_frame(bool native_call) {
+    __ push(rax);        // save return address
+//    __ enter();          // save old & set new rbp
+    push(rbp);
+    mov(rbp, rsp);
+    
+    __ push(rbcp);        // set sender sp
+    __ push((int)NULL_WORD); // leave last_sp as null
+    
+    __ movptr(rbcp, Address(rbx, Method::const_offset()));      // get ConstMethod*
+    __ lea(rbcp, Address(rbcp, ConstMethod::codes_offset())); // get codebase
+    
+    __ push(rbx);        // save Method*
+    
+    __ load_mirror(rdx, rbx);
+    __ push(rdx);
+    // 方法常量地址
+    __ movptr(rdx, Address(rbx, Method::const_offset()));
+    // 常量池地址
+    __ movptr(rdx, Address(rdx, ConstMethod::constants_offset()));
+    // 常量池 cache 地址
+    __ movptr(rdx, Address(rdx, ConstantPool::cache_offset_in_bytes()));
+    __ push(rdx); // set constant pool cache
+    __ push(rlocals); // set locals pointer
+    
+    __ push(rbcp);
+    
+    __ push(0); // reserve word for pointer to expression stack bottom
+    __ movptr(Address(rsp, 0), rsp); // set expression stack bottom
 }
 ```
 
@@ -192,11 +314,11 @@ void TemplateTable::prepare_invoke(int byte_no,
 
 ### 保存返回地址
 
-| 序号  | 名称             | 作用         |
-|-----|----------------|------------|
-| 0   | rbp            | 栈帧基址       |
-|     | return address | 返回地址       |
-| 0   | rbp            | 下一个方法的栈帧基址 |
+| 序号  | 名称             | 作用                                   |
+|-----|----------------|--------------------------------------|
+| 0   | rbp            | 栈帧基址                                 |
+|     | return address | 方法结束时，会跳转到该地址执行，这里也相当于方法的出口(相较于入口)代码 |
+| 0   | rbp            | 下一个方法的栈帧基址                           |
 
 ```c++
 void TemplateTable::invokespecial(int byte_no) {
@@ -325,7 +447,6 @@ void InterpreterMacroAssembler::get_cache_index_at_bcp(Register index,
 }
 ```
 
-
 #### return_entry_table
 
 ```c++
@@ -347,21 +468,77 @@ class TemplateInterpreter: public AbstractInterpreter {
 };
 ```
 
+下面是方法的出口代码
+
 ```c++
 address TemplateInterpreterGenerator::generate_return_entry_for(TosState state, int step, size_t index_size) {
     address entry = __ pc();
+    // 还原调用者的 rsp 寄存器
     __ movptr(rsp, Address(rbp, frame::interpreter_frame_last_sp_offset * wordSize));
+    // 置空
     __ movptr(Address(rbp, frame::interpreter_frame_last_sp_offset * wordSize), (int32_t)NULL_WORD);
-    __ restore_bcp();
-    __ restore_locals();
+    
+//    __ restore_bcp();
+    // 还原 bcp 
+    movptr(_bcp_register, Address(rbp, frame::interpreter_frame_bcp_offset * wordSize));
+//    __ restore_locals();
+    // 还原局部变量表的地址
+    movptr(_locals_register, Address(rbp, frame::interpreter_frame_locals_offset * wordSize));
+    
     const Register cache = rbx;
     const Register index = rcx;
+    // bcp : 目前bcp 的值还存储的是 invoke 指令的首地址
+    // cache: 是常量池缓存地址
+    // index: 最终会得到字节码后面的第一个参数值
     __ get_cache_and_index_at_bcp(cache, index, 1, index_size);
     const Register flags = cache;
+    // 主要是为了拿到调用方法的信息
     __ movl(flags, Address(cache, index, Address::times_ptr, ConstantPoolCache::base_offset() + ConstantPoolCacheEntry::flags_offset()));
+    // 获取方法的参数数量
     __ andl(flags, ConstantPoolCacheEntry::parameter_size_mask);
+    // rsp = rsp + (flags * Interpreter::stackElementScale()) 
+    // 可以翻译为，为了调用这个方法，在调用者的操作数栈上开辟了一些空间，现在需要回收了。
     __ lea(rsp, Address(rsp, flags, Interpreter::stackElementScale()));
+    // 跳转到下一条字节码指令
     __ dispatch_next(state, step);
     return entry;
 }
 ```
+
+### 保存 last_sp
+
+| 序号  | 名称             | 作用                                            |
+|-----|----------------|-----------------------------------------------|
+| 0   | rbp            | 栈帧基址                                          |
+| -2  | last sp        | 进行方法调用的时候，需要存储调用之前的 rsp 的值                    |
+|     | parameters     | 为调用下一个方法准备的参数                                 |
+|     | return address | 方法结束时，会跳转到该地址执行，这里也相当于方法的出口(相较于入口)代码          |
+
+```c++
+void TemplateTable::invokespecial(int byte_no) {
+    __ jump_from_interpreted(rbx, rax);
+}
+
+void InterpreterMacroAssembler::jump_from_interpreted(Register method, Register temp) {
+    prepare_to_jump_from_interpreted();
+}
+
+void InterpreterMacroAssembler::prepare_to_jump_from_interpreted() {
+    // 由于此时 return 地址已经压栈，所以 rsp + wordSize 刚好等于 parameters 的尾部
+    // 将当前 parameters 的地址置入 _bcp_register
+    lea(_bcp_register, Address(rsp, wordSize));
+    // 将 rsp 的值保存到栈上指定位置
+    movptr(Address(rbp, frame::interpreter_frame_last_sp_offset * wordSize), _bcp_register);
+}
+```
+
+### 调用总结
+
+| 序号  | 名称                    | 作用                                                 |
+|-----|-----------------------|----------------------------------------------------|
+| 0   | rbp                   | 栈帧基址                                               |
+| -2  | last sp               | 进行方法调用的时候，需要存储调用之前的 rsp 的值                         |
+| -8  | bcp                   | 发生方法调用的时候，用于存储方法字节码序列中产生调用字节码的首地址，例如 invokeSpecial |
+|     | locals and parameters | 为调用下一个方法准备的参数，和局部变量表                               |
+|     | return address        | 方法结束时，会跳转到该地址执行，这里也相当于方法的出口(相较于入口)代码               |
+| 0   | rbp                   | 下一个方法的栈帧基址                                         |
