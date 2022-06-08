@@ -541,13 +541,31 @@ void InterpreterMacroAssembler::remove_activation(
 void MacroAssembler::call_VM(Register oop_result,
                              address entry_point,
                              bool check_exceptions) {
+    Label C, E;
+    // 请注意这行代码，这是一个 call指令，所以会做两个事情
+    // 1. 将当前的下一条指令的地址，也就是 rip 的值压栈
+    // 2. 跳转到 C 的位置执行代码
+    call(C, relocInfo::none);
+    // 当 call返回时，也就是执行完 ret(0) 之后，会继续执行下面的 jmp(E)
+    jmp(E);
+
+    bind(C);
     call_VM_helper(oop_result, entry_point, 0, check_exceptions);
+    // 这条指令的作用是：
+    // 1. 从当前栈中弹出一个值放入 rip 寄存器
+    // 2. 执行 rip 处的代码
+    ret(0);
+
+    bind(E);
 }
 
 void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, int number_of_arguments, bool check_exceptions) {
     // We've pushed one address, correct last_Java_sp
-    // rax 中记录 rsp 的值
+    // 此时栈顶的数据是一个执行 本方法后的返回地址
+    // rsp + wordSize 的效果是指向返回地址之前的地址
+    // 将改地址放入 rax 寄存器中
     lea(rax, Address(rsp, wordSize));
+    
     call_VM_base(oop_result, noreg, rax, entry_point, number_of_arguments, check_exceptions);
 }
 

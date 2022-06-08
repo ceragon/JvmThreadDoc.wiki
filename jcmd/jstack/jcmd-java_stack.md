@@ -34,6 +34,9 @@ void JavaFrameAnchor::make_walkable(JavaThread* thread) {
 }
 
 void JavaFrameAnchor::capture_last_Java_pc() {
+    // _last_Java_sp 表示线程最后一次的栈指针值
+    // _last_Java_sp[-1] 表示取出 _last_Java_sp - 1 之后的指针指向的值
+    // 该值正好是调用 call_vm_helper 之前的返回地址
     _last_Java_pc = (address)_last_Java_sp[-1];
 }
 ```
@@ -55,6 +58,9 @@ class JavaFrameAnchor {
 
 ```c++
 frame JavaThread::pd_last_frame() {
+    // sp: 线程栈顶指针
+    // fp: 栈帧基址指针
+    // pc: 调用 call_vm_helper 的返回地址
     return frame(_anchor.last_Java_sp(), _anchor.last_Java_fp(), _anchor.last_Java_pc());
 }
 ```
@@ -81,6 +87,7 @@ inline void frame::init(intptr_t* sp, intptr_t* fp, address pc) {
     _unextended_sp = sp;
     _fp = fp;
     _pc = pc;
+    // 调用 call_vm_helper 的地址，是字节码代码的一部分，这里就相当于拿到字节码代码块的首地址
     _cb = CodeCache::find_blob(pc);
     address original_pc = CompiledMethod::get_deopt_original_pc(this);
     if (original_pc != NULL) {
@@ -102,6 +109,7 @@ class vframe: public ResourceObj {
 };
 vframe* vframe::sender() const {
     RegisterMap temp_map = *register_map();
+    // is_first_frame 靠的是当前帧的 last_java_sp 是不是空，因为起始帧的该值为 0
     if (_fr.is_entry_frame() && _fr.is_first_frame()) return NULL;
     frame s = _fr.real_sender(&temp_map);
     if (s.is_first_frame()) return NULL;
@@ -113,6 +121,7 @@ vframe* vframe::sender() const {
 frame frame::real_sender(RegisterMap* map) const {
     frame result = sender(map);
     while (result.is_runtime_frame() || result.is_ignored_frame()) {
+        // 满足条件继续找上一帧
         result = result.sender(map);
     }
     return result;
@@ -120,6 +129,7 @@ frame frame::real_sender(RegisterMap* map) const {
 
 frame frame::sender(RegisterMap* map) const {
     if (is_entry_frame())       return sender_for_entry_frame(map);
+    // 如果是解释执行的帧
     if (is_interpreted_frame()) return sender_for_interpreter_frame(map);
     if (_cb != NULL) {
         return sender_for_compiled_frame(map);
@@ -128,10 +138,51 @@ frame frame::sender(RegisterMap* map) const {
 }
 ```
 
+```c++
+frame frame::sender_for_interpreter_frame(RegisterMap* map) const {
+    // 只有非解释执行的帧用这个值
+    intptr_t* sender_sp = this->sender_sp();
+    // 解释执行的帧，获取 last_sender_sp，也就是调用者的sp
+    intptr_t* unextended_sp = interpreter_frame_sender_sp();
+    // link() 当前帧的 rbp， sender_pc() 本帧执行结束后的返回值
+    return frame(sender_sp, unextended_sp, link(), sender_pc());
+}
+
+enum {
+    link_offset                                      =  0,
+    return_addr_offset                               =  1,
+    interpreter_frame_sender_sp_offset               = -1,
+};
+
+intptr_t* frame::interpreter_frame_sender_sp() const {
+    return (intptr_t*) at(interpreter_frame_sender_sp_offset);
+}
+
+inline intptr_t* frame::link() const              {
+    return (intptr_t*) *(intptr_t **)addr_at(link_offset); 
+}
+
+inline address  frame::sender_pc()           const {
+    return *sender_pc_addr(); 
+}
+
+inline address* frame::sender_pc_addr()      const { 
+    return (address*) addr_at( return_addr_offset); 
+}
+
+class frame {
+    // fp() 是栈帧的基址
+    intptr_t* addr_at(int index) const             { return &fp()[index];    }
+};
+
+
+```
+
 ## 栈帧的分类
 
 ```c++
 vframe* vframe::new_vframe(const frame* f, const RegisterMap* reg_map, JavaThread* thread) {
+    // 只要 pc 的值在解释执行的管理范围内，就是解释执行的帧
     if (f->is_interpreted_frame()) {
         // java 解释执行的栈帧
         return new interpretedVFrame(f, reg_map, thread);
@@ -183,13 +234,48 @@ enum {
 };
 
 inline Method** frame::interpreter_frame_method_addr() const {
+    // 方法指针在栈帧中的位置
     return (Method**)addr_at(interpreter_frame_method_offset);
 }
 
 class frame {
-    intptr_t*   _fp; // frame pointer
+    intptr_t*   _fp; // 栈帧的基址
     
     intptr_t* addr_at(int index) const             { return &fp()[index];    }
     intptr_t*   fp() const { return _fp; }
 };
+```
+
+### bci
+
+```c++
+int interpretedVFrame::bci() const {
+    // bcp() 返回了字节码的首地址
+    // 返回字节码的偏移量
+    return method()->bci_from(bcp());
+}
+
+int Method::bci_from(address bcp) const {
+    // bcp 是字节码的首地址，而 code_base 是方法的第一个字节码的地址
+    // 得到偏移量
+    return bcp - code_base();
+}
+```
+
+```c++
+u_char* interpretedVFrame::bcp() const {
+    return fr().interpreter_frame_bcp();
+}
+
+address frame::interpreter_frame_bcp() const {
+    // 字节码的首地址
+    address bcp = (address)*interpreter_frame_bcp_addr();
+    // 非 native 返回的还是 bcp
+    return interpreter_frame_method()->bcp_from(bcp);
+}
+
+inline intptr_t* frame::interpreter_frame_bcp_addr() const {
+    // 当前栈帧对应的方法的正在执行字节码的首地址
+    return (intptr_t*)addr_at(interpreter_frame_bcp_offset);
+}
 ```

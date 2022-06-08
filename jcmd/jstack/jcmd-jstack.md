@@ -607,6 +607,7 @@ static void print_stack_element_to_stream(outputStream* st, Handle mirror, int m
     if (!version_matches(method, version)) {
         strcat(buf, "Redefined)");
     } else {
+        // 根据方法和字节码偏移，从line_number 表中查出代码对应源码位置
         int line_number = Backtrace::get_line_number(method, bci);
         if (line_number == -2) {
             strcat(buf, "Native Method)");
