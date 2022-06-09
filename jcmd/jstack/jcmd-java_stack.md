@@ -47,6 +47,7 @@ class JavaFrameAnchor {
     volatile  address _last_Java_pc;
     // x86 架构相关 
     // FP value associated with _last_Java_sp:
+    // fp 是栈帧的基址，也就是 rbp
     intptr_t* volatile        _last_Java_fp;
     bool walkable(void) {
         return _last_Java_sp != NULL && _last_Java_pc != NULL; 

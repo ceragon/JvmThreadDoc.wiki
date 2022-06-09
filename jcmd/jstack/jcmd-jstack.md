@@ -187,7 +187,9 @@ InputStream execute(String cmd, Object ... args) throws AgentLoadException, IOEx
 }
 ```
 
-## jvm 执行 socket
+## jvm 通信
+
+### jvm 执行 socket
 
 ```c
 enum __socket_type
@@ -214,7 +216,7 @@ JNIEXPORT jint JNICALL Java_sun_tools_attach_VirtualMachineImpl_socket
 
 ```
 
-## jvm 执行 connect
+### jvm 执行 connect
 
 ```c++
 JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_connect
@@ -231,9 +233,9 @@ JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_connect
 }
 ```
 
-## jvm 执行 read 和 write
+### jvm 执行 read 和 write
 
-### write
+#### write
 
 ```c++
 JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_write
@@ -246,7 +248,7 @@ JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_write
 }
 ```
 
-### read
+#### read
 
 ```c++
 JNIEXPORT jint JNICALL Java_sun_tools_attach_VirtualMachineImpl_read
