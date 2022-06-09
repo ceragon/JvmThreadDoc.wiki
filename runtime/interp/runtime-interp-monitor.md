@@ -74,6 +74,11 @@ void TemplateTable::monitorenter() {
         __ jcc(Assembler::notEqual, loop);
         __ bind(exit);
     }
+    // 上面的步骤是从 monitor_block 表中找一个空位，找到后会将地址保存到 rmon 中
+    // 判断 rmon 是否为0
+    __ testptr(rmon, rmon);
+    // 不为 0 就表示找到了空位
+    __ jcc(Assembler::notZero, allocated);
     
 }
 ```
