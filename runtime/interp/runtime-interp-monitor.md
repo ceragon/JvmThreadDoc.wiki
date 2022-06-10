@@ -13,6 +13,13 @@ class BasicObjectLock {
 };
 ```
 
+```c++
+class BasicLock {
+    volatile markOop _displaced_header;
+    void         set_displaced_header(markOop header)   { _displaced_header = header; }
+};
+```
+
 ## 字节码
 
 ### monitorEnter
@@ -238,5 +245,228 @@ void InterpreterMacroAssembler::lock_object(Register lock_reg) {
         bind(done);
     }
     
+}
+```
+
+#### call_VM
+
+```c++
+void MacroAssembler::call_VM(Register oop_result,
+                            address entry_point,
+                            Register arg_1,
+                            bool check_exceptions) {
+    // oop_result: null
+    // entry_point: monitorenter 的vm调用方法
+    // arg_1: basicObjectLock 对象的地址， Register rmon = c_rarg1; 且是 c_rarg1 寄存器
+    // check_exceptions: false
+    Label C, E;
+    // 将当前 jmp(E) 的地址压栈
+    // 跳转到 C 执行
+    call(C, relocInfo::none);
+    jmp(E);
+
+    bind(C);
+    pass_arg1(this, arg_1);
+    // 执行调用
+    call_VM_helper(oop_result, entry_point, 1, check_exceptions);
+    ret(0);
+
+    bind(E);
+}
+
+static void pass_arg1(MacroAssembler* masm, Register arg) {
+    // 根据上下文，arg 是 c_rarg1 寄存器
+    if (c_rarg1 != arg ) {
+        masm->mov(c_rarg1, arg);
+    }
+}
+```
+
+#### call_VM_helper
+
+```c++
+void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, int number_of_arguments, bool check_exceptions) {
+    // 由于已经将 call_VM 调用之后的返回地址压栈了
+    // 所以真实的 rsp 地址应该 + 1
+    lea(rax, Address(rsp, wordSize));
+    call_VM_base(oop_result, noreg, rax, entry_point, number_of_arguments, check_exceptions);
+}
+
+void MacroAssembler::call_VM_base(Register oop_result,
+                                  Register java_thread,
+                                  Register last_java_sp,
+                                  address  entry_point,
+                                  int      number_of_arguments,
+                                  bool     check_exceptions) {
+    // oop_result: null
+    // java_thread: noreg
+    // last_java_sp: rax (调用 vm 之前的栈地址)
+    // entry_point: monitorenter 的 vm 调用
+    // number_of_arguments: 1
+    // check_exceptions: false
+    if (!java_thread->is_valid()) {
+        java_thread = r15_thread;
+    }
+    // c_rarg0: rdi
+    mov(c_rarg0, r15_thread);
+    // 修改 java 线程对象的 last_java_sp 和 last_java_fp 两个字段
+    set_last_Java_frame(java_thread, last_java_sp, rbp, NULL);
+    // 调用 vm 的方法
+    MacroAssembler::call_VM_leaf_base(entry_point, number_of_arguments);
+    // reset last Java frame
+    // Only interpreter should have to clear fp
+    reset_last_Java_frame(java_thread, true);
+}
+
+void MacroAssembler::reset_last_Java_frame(Register java_thread, bool clear_fp) {
+    // we must set sp to zero to clear frame
+    movptr(Address(java_thread, JavaThread::last_Java_sp_offset()), NULL_WORD);
+    if (clear_fp) {
+        movptr(Address(java_thread, JavaThread::last_Java_fp_offset()), NULL_WORD);
+    }
+    movptr(Address(java_thread, JavaThread::last_Java_pc_offset()), NULL_WORD);
+}
+```
+
+#### call_VM_leaf_base
+
+```c++
+void MacroAssembler::call_VM_leaf_base(address entry_point, int num_args) {
+    Label L, E;
+    // 按理说 rsp 的值是个地址，为啥能和 15 比较大小
+    testl(rsp, 15);
+    jcc(Assembler::zero, L);
+    // 正常流程的话，开辟一个 8 字节的栈空间，用于存储返回地址
+    subq(rsp, 8);
+    {
+        // 调用方法
+        call(RuntimeAddress(entry_point));
+    }
+    // 调用结束恢复栈帧
+    addq(rsp, 8);
+    jmp(E);
+    bind(L);
+    {
+        call(RuntimeAddress(entry_point));
+    }
+    bind(E);
+}
+```
+
+## VM 调用
+
+### 数据结构
+
+```c++
+typedef class oopDesc*                            oop;
+class Handle {
+    oop* _handle;
+    oop     obj() const                            {
+        return _handle == NULL ? (oop)NULL : *_handle; 
+    }
+    oop     non_null_obj() const                   {
+        return *_handle;
+    }
+    
+    oop     operator () () const                   {
+        return obj(); 
+    }
+    oop     operator -> () const                   {
+        // 被重载之后，实际返回的是 oopDesc 结构体
+        // 相当于类型转化
+        return non_null_obj(); 
+    }
+};
+
+markOop  oopDesc::mark()      const {
+    // as_oop() 返回对象的首地址
+    // mark_offset_in_bytes() markWord 的偏移量
+    // 总之就是获取 markWord 的包装类 markOop
+    return HeapAccess<MO_VOLATILE>::load_at(as_oop(), mark_offset_in_bytes());
+}
+
+inline oop        as_oop() const {
+    return const_cast<oopDesc*>(this); 
+}
+```
+
+```c++
+class markOopDesc: public oopDesc {
+    uintptr_t value() const { return (uintptr_t) this; }
+    enum { age_bits                 = 4,
+         lock_bits                = 2,
+         biased_lock_bits         = 1,
+         max_hash_bits            = BitsPerWord - age_bits - lock_bits - biased_lock_bits,
+         hash_bits                = max_hash_bits > 31 ? 31 : max_hash_bits,
+         cms_bits                 = LP64_ONLY(1) NOT_LP64(0),
+         epoch_bits               = 2
+    };
+    enum { 
+        lock_mask                = right_n_bits(lock_bits),
+         lock_mask_in_place       = lock_mask << lock_shift,
+         // lock_bits: 2
+         // biased_lock_bits: 1
+         // biased_lock_mask = 0b111
+         biased_lock_mask         = right_n_bits(lock_bits + biased_lock_bits),
+         biased_lock_mask_in_place= biased_lock_mask << lock_shift,
+         biased_lock_bit_in_place = 1 << biased_lock_shift,
+         age_mask                 = right_n_bits(age_bits),
+         age_mask_in_place        = age_mask << age_shift,
+         epoch_mask               = right_n_bits(epoch_bits),
+         epoch_mask_in_place      = epoch_mask << epoch_shift,
+         cms_mask                 = right_n_bits(cms_bits),
+         cms_mask_in_place        = cms_mask << cms_shift
+    };
+    enum { locked_value             = 0,
+         unlocked_value           = 1,
+         monitor_value            = 2,
+         marked_value             = 3,
+         biased_lock_pattern      = 5
+    };
+    inline intptr_t mask_bits      (intptr_t  x, intptr_t m) {
+        return x & m; 
+    }
+    bool is_neutral()  const { 
+        // biased_lock_mask_in_place: 0b111
+        // 判断 markWord 后三位的值是否等于 1
+        // 也就是说只要末尾为1，就是中性状态，也就是无锁
+        return (mask_bits(value(), biased_lock_mask_in_place) == unlocked_value); 
+    }
+};
+```
+
+### monitorenter
+
+```c++
+void InterpreterRuntime::monitorenter(JavaThread* thread, BasicObjectLock* elem) {
+    // 在栈上分配一个 Handle 对象，持有锁对象的首地址
+    Handle h_obj(thread, elem->obj());
+    if (UseBiasedLocking) {
+        ObjectSynchronizer::fast_enter(h_obj, elem->lock(), true, CHECK);
+    } else {
+        ObjectSynchronizer::slow_enter(h_obj, elem->lock(), CHECK);
+    }
+}
+```
+
+```c++
+void ObjectSynchronizer::slow_enter(Handle obj, BasicLock* lock, TRAPS) {
+    markOop mark = obj->mark();
+    // 判断 markWord 尾数是否为 1
+    if (mark->is_neutral()) {
+        // 在栈帧上有个 BasicObjectLock，第一个字段就是 BasicLock
+        // 相当于在栈上保存旧的 markWord值
+        lock->set_displaced_header(mark);
+        // 这里的意思是，尝试将对象头的 markWord 改成 BasicLock 对象的首地址
+        if (mark == obj()->cas_set_mark((markOop) lock, mark)) {
+            return;
+        }
+    }
+}
+
+markOop oopDesc::cas_set_mark(markOop new_mark, markOop old_mark) {
+    // as_oop() + mark_offset_in_bytes() 组成了一个地址，也就是对象的头部
+    // 如果该位置的值 == old_mark，则修改为 new_mark
+    return HeapAccess<>::atomic_cmpxchg_at(new_mark, as_oop(), mark_offset_in_bytes(), old_mark);
 }
 ```
