@@ -32,8 +32,11 @@ void TemplateTable::prepare_invoke(int byte_no,
     // 保存当前字节码指令的首地址
     __ save_bcp();
     // index: noreg
+    // method: rbx， 方法的基址
+    // flags: rdx, 方法的参数（private, final 等）
     load_invoke_cp_cache_entry(byte_no, method, index, flags, is_invokevirtual, false, is_invokedynamic);
     if (load_receiver) {
+        // recv: rcx
         __ movl(recv, flags);
         __ andl(recv, ConstantPoolCacheEntry::parameter_size_mask);
         const int no_return_pc_pushed_yet = -1;  // argument slot correction before we push return address
@@ -74,6 +77,9 @@ void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
     const Register index = rdx;
     // index_size = u2，也就是 short
     size_t index_size = (is_invokedynamic ? sizeof(u4) : sizeof(u2));
+    // byte_no: u2
+    // cache: 常量池的基址
+    // index: Methodref 的索引
     resolve_cache_and_index(byte_no, cache, index, index_size);
     
     const int method_offset = in_bytes(
@@ -81,6 +87,8 @@ void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
                       ((byte_no == f2_byte)
                        ? ConstantPoolCacheEntry::f2_offset()
                        : ConstantPoolCacheEntry::f1_offset()));
+    // method: rbx
+    // 根据 index 获取对应方法在常量池中的基址
     __ movptr(method, Address(cache, index, Address::times_ptr, method_offset));
     
     // itable_index = noreg
@@ -90,6 +98,7 @@ void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
     
     const int flags_offset = in_bytes(ConstantPoolCache::base_offset() +
                                     ConstantPoolCacheEntry::flags_offset());
+    // 获取方法的 flags 值（例如 private, final 等）
     __ movl(flags, Address(cache, index, Address::times_ptr, flags_offset));
 }
 ```
@@ -104,14 +113,23 @@ void TemplateTable::resolve_cache_and_index(int byte_no,
     // Rcache: rcx
     // index: rdx
     const Register temp = rbx;
+    Bytecodes::Code code = bytecode();
     // index_size: u2
     __ get_cache_and_index_and_bytecode_at_bcp(Rcache, index, temp, byte_no, 1, index_size);
+    // Rcache: 常量池的基址
+    // index: Methodref 常量的索引
+    // temp: 如果 index 对应的类已经完成了解析，那么某些标志位会变成字节码的值
+    
+    // 判断 temp 是否是 invokevirtual
     __ cmpl(temp, code);
+    // 相等的话跳转到 resolved
     __ jcc(Assembler::equal, resolved);
+    // TODO: 解析类
     address entry = CAST_FROM_FN_PTR(address, InterpreterRuntime::resolve_from_cache);
     __ movl(temp, code);
     __ call_VM(noreg, entry, temp);
     __ get_cache_and_index_at_bcp(Rcache, index, 1, index_size);
+    
     __ bind(resolved);
 }
 ```
@@ -125,10 +143,28 @@ void InterpreterMacroAssembler::get_cache_and_index_and_bytecode_at_bcp(Register
                                                                         int byte_no,
                                                                         int bcp_offset,
                                                                         size_t index_size) {
+    //  #6 = Methodref          #4.#38         // javap/Test.testHello:()V
+    
+    // cache: rcx
+    // index: rdx
+    // bcp_offset: 1
+    // index_size: u2
     get_cache_and_index_at_bcp(cache, index, bcp_offset, index_size);
-    movl(bytecode, Address(cache, index, Address::times_ptr, ConstantPoolCache::base_offset() + ConstantPoolCacheEntry::indices_offset()));
+    // bytecode: rbx
+    // cache: 常量池的基址
+    // index: 常量表的索引，例如 #6
+    // times_ptr: 值是3
+    // 将 index 对应的那个方法在常量池中的基址赋值到 rbx 中
+    movl(bytecode, Address(cache, index, Address::times_ptr, 
+                           ConstantPoolCache::base_offset() + ConstantPoolCacheEntry::indices_offset()));
+    // 偏移数量, BitsPerByte == 0b1000 == 8;
+    // byte_no: f2_byte = 2
+    // shift_count = (1 + 2) * 8 = 24;
     const int shift_count = (1 + byte_no) * BitsPerByte;
+    // 将地址右移 24位，
     shrl(bytecode, shift_count);
+    // bytecode_1_mask: 0xFF
+    // bytecode: 应该是 #4 的值
     andl(bytecode, ConstantPoolCacheEntry::bytecode_1_mask);
 }
 
@@ -136,8 +172,14 @@ void InterpreterMacroAssembler::get_cache_and_index_at_bcp(Register cache,
                                                            Register index,
                                                            int bcp_offset,
                                                            size_t index_size) {
+    // index: rdx
+    // bcp_offset: 1
+    // index_size: u2
+    // 调用之后，index 将变成一个常量表的索引 (实际是上调用方法的常量信息)
     get_cache_index_at_bcp(index, bcp_offset, index_size);
+    // 从栈上获取常量池的基址
     movptr(cache, Address(rbp, frame::interpreter_frame_cache_offset * wordSize));
+    // index的值左移两位
     shll(index, 2);
 }
 
@@ -145,6 +187,10 @@ void InterpreterMacroAssembler::get_cache_index_at_bcp(Register index,
                                                        int bcp_offset,
                                                        size_t index_size) {
     if (index_size == sizeof(u2)) {
+        // index: rdx
+        // _bcp_register: 当前字节码的首地址
+        // bcp_offset: 字节码第一个参数的偏移量
+        // 取出第一个参数，使用 load 是因为希望取出的值是无符号的 short，但是要放入一个8字节的寄存器里，于是高位需要补0
         load_unsigned_short(index, Address(_bcp_register, bcp_offset));
     }
 }
