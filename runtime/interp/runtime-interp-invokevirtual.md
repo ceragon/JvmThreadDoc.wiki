@@ -351,17 +351,29 @@ ByteSize Klass::vtable_start_offset() {
 ```
 
 ```c++
+class vtableEntry {
+    Method* _method;
+    static int method_offset_in_bytes() {
+        return offset_of(vtableEntry, _method); 
+    }
+};
+```
+
+```c++
 void MacroAssembler::lookup_virtual_method(Register recv_klass,
                                            RegisterOrConstant vtable_index,
                                            Register method_result) {
     // recv_klass: rax， this 的 class 信息地址
     // vtable_index: rbx, 目标虚方法的地址
     // method_result: rbx, 真正的方法地址
-    
+    // InstanceKlass 的大小
     const int base = in_bytes(Klass::vtable_start_offset());
+    // recv_klass: this 对象的 class 地址
+    // vtable_index: 虚拟表的索引
     Address vtable_entry_addr(recv_klass,
                             vtable_index, Address::times_ptr,
                             base + vtableEntry::method_offset_in_bytes());
+    // method_result: 目标方法的地址
     movptr(method_result, vtable_entry_addr);
 }
 ```
@@ -381,13 +393,16 @@ void InterpreterRuntime::resolve_from_cache(JavaThread* thread, Bytecodes::Code 
 
 void InterpreterRuntime::resolve_invoke(JavaThread* thread, Bytecodes::Code bytecode) {
     Thread* THREAD = thread;
+    // 线程最后一帧的信息
     LastFrameAccessor last_frame(thread);
     Handle receiver(thread, NULL);
-    if (bytecode == Bytecodes::_invokevirtual || bytecode == Bytecodes::_invokeinterface ||
-                  bytecode == Bytecodes::_invokespecial) {
-        methodHandle m (thread, last_frame.method());
+    if (bytecode == Bytecodes::_invokevirtual) {
+        // 保存最后一帧的方法信息
+        methodHandle m(thread, last_frame.method());
+        // bci 方法中字节码的首地址
         Bytecode_invoke call(m, last_frame.bci());
         Symbol* signature = call.signature();
+        // receiver 调用者信息
         receiver = Handle(thread, last_frame.callee_receiver(signature));
     }
     CallInfo info;
@@ -419,5 +434,100 @@ void InterpreterRuntime::resolve_invoke(JavaThread* thread, Bytecodes::Code byte
               info.itable_index());
             break;
     }
+}
+```
+
+### resolve_invoke
+
+```c++
+void LinkResolver::resolve_invoke(CallInfo& result, Handle recv, const constantPoolHandle& pool, int index, Bytecodes::Code byte, TRAPS) {
+    switch (byte) {
+        case Bytecodes::_invokevirtual:
+            // result: CallInfo info
+            // recv: Handle receiver
+            // pool: constantPoolHandle pool
+            // index: 盲猜是常量池的索引
+            resolve_invokevirtual(result, recv, pool, index, CHECK);
+            break;
+    }
+}
+
+void LinkResolver::resolve_invokevirtual(CallInfo& result, Handle recv,
+                                          const constantPoolHandle& pool, int index,
+                                          TRAPS) {
+    LinkInfo link_info(pool, index, CHECK);
+    Klass* recvrKlass = recv.is_null() ? (Klass*)NULL : recv->klass();
+    resolve_virtual_call(result, recv, recvrKlass, link_info, /*check_null_or_abstract*/true, CHECK);
+}
+
+void LinkResolver::runtime_resolve_virtual_method(CallInfo& result,
+                                                  const methodHandle& resolved_method,
+                                                  Klass* resolved_klass,
+                                                  Handle recv,
+                                                  Klass* recv_klass,
+                                                  bool check_null_and_abstract,
+                                                  TRAPS) {
+    int vtable_index = Method::invalid_vtable_index;
+    if (resolved_method->method_holder()->is_interface()) {
+        selected_method = methodHandle(THREAD, recv_klass->method_at_vtable(vtable_index));
+    } else {
+        vtable_index = resolved_method->vtable_index();
+        if (vtable_index == Method::nonvirtual_vtable_index) {
+            selected_method = resolved_method;
+        } else {
+            selected_method = methodHandle(THREAD, recv_klass->method_at_vtable(vtable_index));
+        }
+    }
+    result.set_virtual(resolved_klass, recv_klass, resolved_method, selected_method, vtable_index, CHECK);
+}
+```
+
+## vtable
+
+```c++
+class vtableEntry {
+    Method* _method;
+    void set(Method* method)  {
+        _method = method;
+    }
+};
+```
+
+```c++
+class klassVtable {
+    Klass*       _klass; 
+    int          _tableOffset;
+    vtableEntry* table() const      {
+        return (vtableEntry*)(address(_klass) + _tableOffset); 
+    }
+};
+
+void klassVtable::put_method_at(Method* m, int index) {
+    table()[index].set(m);
+}
+
+void klassVtable::initialize_vtable(bool checkconstraints, TRAPS) {
+    Klass* super = _klass->java_super();
+    int super_vtable_len = initialize_from_super(super);
+    if (_klass->is_array_klass()) {
+    } else {
+        Array<Method*>* methods = ik()->methods();
+        int len = methods->length();
+        int initialized = super_vtable_len;
+        for (int i = 0; i < len; i++) {
+            bool needs_new_entry = update_inherited_vtable(ik(), mh, super_vtable_len, -1, checkconstraints, CHECK);
+            if (needs_new_entry) {
+                put_method_at(mh(), initialized);
+                mh()->set_vtable_index(initialized);
+                initialized++;
+            }
+        }
+    }
+}
+```
+
+```c++
+bool InstanceKlass::link_class_impl(bool throw_verifyerror, TRAPS) {
+    
 }
 ```
