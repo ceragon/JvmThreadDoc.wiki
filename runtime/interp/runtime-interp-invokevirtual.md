@@ -8,9 +8,9 @@ void TemplateTable::invokevirtual(int byte_no) {
                  rbx,    // method or vtable index
                  noreg,  // unused itable index
                  rcx, rdx); // recv, flags
-    // rbx: index
-    // rcx: receiver
-    // rdx: flags
+    // rbx: index, 调用方法的基址
+    // rcx: receiver, 调用者对象的 this 指针
+    // rdx: flags, 调用方法的 flags 参数
     invokevirtual_helper(rbx, rcx, rdx);
 }
 ```
@@ -29,7 +29,7 @@ void TemplateTable::prepare_invoke(int byte_no,
     const bool load_receiver       = (recv  != noreg);
     // flags: rdx
     const bool save_flags          = (flags != noreg);
-    // 保存当前字节码指令的首地址
+    // 保存当前字节码指令的首地址到栈上
     __ save_bcp();
     // index: noreg
     // method: rbx， 方法的基址
@@ -37,27 +37,44 @@ void TemplateTable::prepare_invoke(int byte_no,
     load_invoke_cp_cache_entry(byte_no, method, index, flags, is_invokevirtual, false, is_invokedynamic);
     if (load_receiver) {
         // recv: rcx
+        // flags: rdx
         __ movl(recv, flags);
+        // parameter_size_mask: 0b1111_1111
+        // recv: 得到方法的参数数量
         __ andl(recv, ConstantPoolCacheEntry::parameter_size_mask);
         const int no_return_pc_pushed_yet = -1;  // argument slot correction before we push return address
         const int receiver_is_at_end      = -1;  // back off one slot to get receiver
+        // 假设有一个方法 public void sayHello(String word);
+        // 调用该方法之前，需要先把 this 压栈，再把 word 压栈
+        // recv_addr: 最终会得到 this 参数的地址
         Address recv_addr = __ argument_address(recv, no_return_pc_pushed_yet + receiver_is_at_end);
+        // recv： rcx，存储了 this 对象的地址
         __ movptr(recv, recv_addr);
+        // 检查对象非空
         __ verify_oop(recv);
     }
     if (save_flags) {
+        // rbcp: r13
         __ movl(rbcp, flags);
     }
+    // compute return type
     __ shrl(flags, ConstantPoolCacheEntry::tos_state_shift);
     {
+        // return entry table 的地址
         const address table_addr = (address) Interpreter::invoke_return_entry_table_for(code);
         ExternalAddress table(table_addr);
+        // rscratch1: r10
+        // 将返回地址表保存到 rscratch1
         __ lea(rscratch1, table);
+        // return 代码的地址到 rdx 中
         __ movptr(flags, Address(rscratch1, flags, Address::times_ptr));
     }
+    // 返回地址压栈
     __ push(flags);
     if (save_flags) {
+        // 还原 flags 的值， rdx
         __ movl(flags, rbcp);
+        // 还原当前字节码的首地址到 r13 中
         __ restore_bcp();
     }
 }
@@ -103,7 +120,7 @@ void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
 }
 ```
 
-### resolve_cache_and_index
+#### resolve_cache_and_index
 
 ```c++
 void TemplateTable::resolve_cache_and_index(int byte_no,
@@ -134,7 +151,7 @@ void TemplateTable::resolve_cache_and_index(int byte_no,
 }
 ```
 
-### get_cache_and_index_and_bytecode_at_bcp
+#### get_cache_and_index_and_bytecode_at_bcp
 
 ```c++
 void InterpreterMacroAssembler::get_cache_and_index_and_bytecode_at_bcp(Register cache,
@@ -196,7 +213,7 @@ void InterpreterMacroAssembler::get_cache_index_at_bcp(Register index,
 }
 ```
 
-### get_cache_and_index_at_bcp
+#### get_cache_and_index_at_bcp
 
 ```c++
 void InterpreterMacroAssembler::get_cache_and_index_at_bcp(Register cache,
@@ -217,6 +234,48 @@ void InterpreterMacroAssembler::get_cache_index_at_bcp(Register index,
 }
 ```
 
+### argument_address
+
+```c++
+Address MacroAssembler::argument_address(RegisterOrConstant arg_slot,
+                                         int extra_slot_offset) {
+    Register             scale_reg    = noreg;
+    Address::ScaleFactor scale_factor = Address::no_scale;
+    scale_reg    = arg_slot.as_register();
+    // stackElementSize: 8 字节
+    int stackElementSize = Interpreter::stackElementSize;
+    // scale_factor: 3，表示 2的3次方
+    scale_factor = Address::times(stackElementSize);
+    // extra_slot_offset: -2
+    // offset = 8 * -2 = -16
+    int offset = Interpreter::expr_offset_in_bytes(extra_slot_offset+0);
+    // offset += 8 == -8
+    offset += wordSize;
+    // scale_reg: 参数数量
+    // scale_factor: 3
+    // offset: -8
+    return Address(rsp, scale_reg, scale_factor, offset);
+}
+```
+
+### invoke_return_entry_table_for
+
+```c++
+address* TemplateInterpreter::invoke_return_entry_table_for(Bytecodes::Code code) {
+    switch (code) {
+        case Bytecodes::_invokevirtual:
+            return Interpreter::invoke_return_entry_table();
+    }
+}
+
+class TemplateInterpreter: public AbstractInterpreter {
+    static address _invoke_return_entry[number_of_return_addrs];
+    static address*   invoke_return_entry_table()                 {
+        return _invoke_return_entry; 
+    }
+};
+```
+
 ## invokevirtual_helper
 
 ```c++
@@ -224,17 +283,28 @@ void TemplateTable::invokevirtual_helper(Register index,
                                          Register recv,
                                          Register flags) {
     Label notFinal;
+    // 方法的flags 保存到 rax 中 (也就是操作数栈顶)
     __ movl(rax, flags);
+    // flags 中有没有 final 标记
     __ andl(rax, (1 << ConstantPoolCacheEntry::is_vfinal_shift));
+    // 没有说明不是 final 方法
     __ jcc(Assembler::zero, notFinal);
+    
+    // 说明以下是 final 的方法流程
     const Register method = index;  // method must be rbx
+    // 调用者的 this 指针
     __ null_check(recv);
+    // 先跳过 profile
     __ profile_final_call(rax);
     __ profile_arguments_type(rax, method, rbcp, true);
+    // 跳转到方法入口执行
     __ jump_from_interpreted(method, rax);
+    
+    // 不是 final 的方法
     __ bind(notFinal);
     // get receiver klass
     __ null_check(recv, oopDesc::klass_offset_in_bytes());
+    // this 对象的 class 信息地址保存到 rax 中
     __ load_klass(rax, recv);
     // profile this call
     __ profile_virtual_call(rax, rlocals, rdx);
@@ -244,6 +314,55 @@ void TemplateTable::invokevirtual_helper(Register index,
 
     __ profile_arguments_type(rdx, method, rbcp, true);
     __ jump_from_interpreted(method, rdx);
+}
+```
+
+### jump_from_interpreted
+
+```c++
+void InterpreterMacroAssembler::jump_from_interpreted(Register method, Register temp) {
+    prepare_to_jump_from_interpreted();
+    jmp(Address(method, Method::from_interpreted_offset()));
+}
+```
+
+### load_klass
+
+```c++
+void MacroAssembler::load_klass(Register dst, Register src) {
+    // src: 调用者 this 指针
+    // 对象的 8字节偏移处存储的是对象的 class 信息地址
+    movptr(dst, Address(src, oopDesc::klass_offset_in_bytes()));
+}
+```
+
+### lookup_virtual_method
+
+```c++
+class InstanceKlass: public Klass {
+    static int header_size()            {
+        return sizeof(InstanceKlass)/wordSize; 
+    }
+};
+
+ByteSize Klass::vtable_start_offset() {
+    return in_ByteSize(InstanceKlass::header_size() * wordSize);
+}
+```
+
+```c++
+void MacroAssembler::lookup_virtual_method(Register recv_klass,
+                                           RegisterOrConstant vtable_index,
+                                           Register method_result) {
+    // recv_klass: rax， this 的 class 信息地址
+    // vtable_index: rbx, 目标虚方法的地址
+    // method_result: rbx, 真正的方法地址
+    
+    const int base = in_bytes(Klass::vtable_start_offset());
+    Address vtable_entry_addr(recv_klass,
+                            vtable_index, Address::times_ptr,
+                            base + vtableEntry::method_offset_in_bytes());
+    movptr(method_result, vtable_entry_addr);
 }
 ```
 
