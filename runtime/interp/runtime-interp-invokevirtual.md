@@ -484,6 +484,8 @@ void LinkResolver::runtime_resolve_virtual_method(CallInfo& result,
 
 ## vtable
 
+### 结构体
+
 ```c++
 class vtableEntry {
     Method* _method;
@@ -497,25 +499,39 @@ class vtableEntry {
 class klassVtable {
     Klass*       _klass; 
     int          _tableOffset;
-    vtableEntry* table() const      {
-        return (vtableEntry*)(address(_klass) + _tableOffset); 
-    }
 };
+```
 
+### 初始化
+
+vtable 的初始化
+
+```c++
 void klassVtable::put_method_at(Method* m, int index) {
+    // 把 m 放到 klass 后面
     table()[index].set(m);
 }
 
 void klassVtable::initialize_vtable(bool checkconstraints, TRAPS) {
+    // 父类
     Klass* super = _klass->java_super();
+    // 父类虚拟表占用的大小
     int super_vtable_len = initialize_from_super(super);
     if (_klass->is_array_klass()) {
     } else {
-        Array<Method*>* methods = ik()->methods();
+        // 拿到所有方法
+        Array<Method*>* methods = InstanceKlass::cast(_klass)->methods();
+        // 方法的个数
         int len = methods->length();
+        // 起始索引
         int initialized = super_vtable_len;
         for (int i = 0; i < len; i++) {
-            bool needs_new_entry = update_inherited_vtable(ik(), mh, super_vtable_len, -1, checkconstraints, CHECK);
+            // 方法的句柄
+            methodHandle mh(THREAD, methods->at(i));
+            // 判断是否存在继承关系，存在的话，需要顶掉父类里被 override 的方法
+            bool needs_new_entry = update_inherited_vtable(
+                    InstanceKlass::cast(_klass), mh, super_vtable_len, -1, checkconstraints, CHECK);
+            
             if (needs_new_entry) {
                 put_method_at(mh(), initialized);
                 mh()->set_vtable_index(initialized);
@@ -526,8 +542,185 @@ void klassVtable::initialize_vtable(bool checkconstraints, TRAPS) {
 }
 ```
 
+#### klassVtable.table()
+
+```c++
+class klassVtable {
+    Klass*       _klass; 
+    int          _tableOffset;
+    vtableEntry* table() const      {
+        // _tableOffset == vtable_start_offset
+        // vtable 在 klass 后面
+        return (vtableEntry*)(address(_klass) + _tableOffset); 
+    }
+};
+```
+
+#### initialize_vtable
+
+```c++
+int klassVtable::initialize_from_super(Klass* super) {
+    if (super == NULL) {
+        return 0;
+    } else if (is_preinitialized_vtable()) {
+        return super->vtable().length();
+    } else {
+        klassVtable superVtable = super->vtable();
+        // 把父类所有的虚拟表全部复制到子类的虚拟表中
+        superVtable.copy_vtable_to(table());
+        // 返回长度
+        return superVtable.length();
+    }
+    
+}
+```
+
+### 调用链
+
 ```c++
 bool InstanceKlass::link_class_impl(bool throw_verifyerror, TRAPS) {
+    if (!is_linked()) {
+        ClassLoaderData * loader_data = class_loader_data();
+        if (!(is_shared() &&
+                loader_data->is_the_null_class_loader_data())) {
+            vtable().initialize_vtable(true, CHECK_false);
+        }
+    }
+}
+
+void InstanceKlass::link_class(TRAPS) {
+    if (!is_linked()) {
+        link_class_impl(true, CHECK);
+    }
+}
+
+void InstanceKlass::initialize_impl(TRAPS) {
+    link_class(CHECK);
+}
+
+void InstanceKlass::initialize(TRAPS) {
+    if (this->should_be_initialized()) {
+        initialize_impl(CHECK);
+    }
+}
+```
+
+### update_inherited_vtable
+
+判断一个方法是否存在 override 关系
+
+```c++
+bool klassVtable::update_inherited_vtable(InstanceKlass* klass, const methodHandle& target_method,
+                                          int super_vtable_len, int default_index,
+                                          bool checkconstraints, TRAPS) {
     
+    target_method()->set_vtable_index(Method::nonvirtual_vtable_index);
+    
+    // Private, static and <init> methods are never in
+    // 私有方法、静态方法 不用添加虚拟表
+    // vmSymbols::object_initializer_name(): jdk 内置的一票方法也不需要
+    if (target_method()->is_private() || target_method()->is_static() ||
+          (target_method()->name()->fast_compare(vmSymbols::object_initializer_name()) == 0)) {
+        return false;
+    }
+    bool allocate_new = true;
+    // final 可能不需要（如果没有父类一定不需要）
+    if (target_method->is_final_method(klass->access_flags())) {
+        allocate_new = false;
+    } else if (klass->is_interface()) {
+        // 当前是接口类，所有方法都不需要
+        allocate_new = false;
+        if ((!is_default || !target_method()->has_itable_index())) {
+            target_method()->set_vtable_index(Method::pending_itable_index);
+        }
+    }
+    // 没有父类，如果不是 final 方法，还是需要虚拟表的
+    Klass* super = klass->super();
+    if (super == NULL) {
+        return allocate_new;
+    }
+    // 方法的名称
+    Symbol* name = target_method()->name();
+    // 方法的签名（参数 + 返回值）
+    Symbol* signature = target_method()->signature();
+    Klass* target_klass = target_method()->method_holder();
+    if (target_klass == NULL) {
+        target_klass = _klass;
+    }
+    Handle target_loader(THREAD, target_klass->class_loader());
+  
+    for(int i = 0; i < super_vtable_len; i++) {
+        Method* super_method;
+        // 获取父类中第 i 个满足虚拟表条件的方法
+        if (is_preinitialized_vtable()) {
+            klassVtable superVtable = super->vtable();
+            super_method = superVtable.method_at(i);
+        } else {
+            super_method = method_at(i);
+        }
+        
+        // 需要满足以下条件：
+        // 1. 名称必须相同
+        // 2. 签名必须一致
+        // 3. 当前的类不能是接口 或者 基类方法是 public 或者 方法属于 Object 类
+        if (super_method->name() == name && super_method->signature() == signature &&
+                        (!_klass->is_interface() ||
+                         !SystemDictionary::is_nonpublic_Object_method(super_method))) {
+             InstanceKlass* super_klass =  super_method->method_holder();
+             // Whether the method is being overridden
+             bool overrides = false;
+             
+             // 需要满足以下条件
+             // 1. 方法不能是私有
+             // 2. 需要满足以下条件之一
+             //     1. 是一个接口的 default 方法
+             //     2. 不是 private，且是同一个类加载器
+             //     3. 版本兼容
+             if (!super_method->is_private() &&
+                  (is_default
+                        // 通俗点儿说，方法不能是 private，或者不是同一个类加载器，都不能叫做 override
+                      || ((super_klass->is_override(super_method, target_loader, target_classname, THREAD))
+                      // 版本在 1.7 及以上，没有的话需要校验又没有 override 注解
+                      || ((klass->major_version() >= VTABLE_TRANSITIVE_OVERRIDE_VERSION)
+                      && ((super_klass = find_transitive_override(super_klass,
+                                         target_method, i, target_loader,
+                                         target_classname, THREAD))
+                                         != (InstanceKlass*)NULL))))) {
+                 if (!target_method()->is_package_private()) {
+                     // 包私有
+                     allocate_new = false;
+                 }
+                 // 顶掉 vtable 中同位置父类的方法
+                 put_method_at(target_method(), i);
+                 if (!is_default) {
+                     target_method()->set_vtable_index(i);
+                 }
+             }
+        }
+    }
+    return allocate_new;
+}
+
+static bool is_nonpublic_Object_method(Method* m) {
+    // 1. 方法不是 public
+    // 2. 方法所属的类是 Object 等类
+    return !m->is_public() && m->method_holder() == SystemDictionary::Object_klass();
+}
+```
+
+```c++
+bool InstanceKlass::is_override(const methodHandle& super_method, Handle targetclassloader, Symbol* targetclassname, TRAPS) {
+    if (super_method->is_private()) {
+        // 基类方法是私有
+        return false;
+    }
+    if ((super_method->is_protected()) ||
+            (super_method->is_public())) {
+        // 基类方法是 protected 或者 public
+        return true;
+    }
+    // 类加载器相同，或者有继承关系
+    // 两个方法所属类的包名一致，说明是个 default 类型方法
+    return(is_same_class_package(targetclassloader(), targetclassname)); 
 }
 ```
