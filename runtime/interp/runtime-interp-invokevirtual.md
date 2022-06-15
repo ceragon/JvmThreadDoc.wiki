@@ -1,5 +1,16 @@
 # 解释执行 invoke virtual
 
+## 结构体
+
+```c++
+class ConstantPoolCacheEntry {
+    volatile intx     _indices;  // constant pool index & rewrite bytecodes
+    Metadata* volatile   _f1;       // entry specific metadata field
+    volatile intx        _f2;       // entry specific int/metadata field
+    volatile intx     _flags;    // flags
+};
+```
+
 ## 主体代码
 
 ```c++
@@ -106,6 +117,7 @@ void TemplateTable::load_invoke_cp_cache_entry(int byte_no,
                        : ConstantPoolCacheEntry::f1_offset()));
     // method: rbx
     // 根据 index 获取对应方法在常量池中的基址
+    // 根据上下文，由于是 invokeVirtual，所以 f2 存的是 vtable_index
     __ movptr(method, Address(cache, index, Address::times_ptr, method_offset));
     
     // itable_index = noreg
