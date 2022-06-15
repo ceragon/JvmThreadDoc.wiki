@@ -583,6 +583,8 @@ void JavaThread::print_stack_on(outputStream* st) {
 
 ```
 
+打印栈信息
+
 ```c++
 void java_lang_Throwable::print_stack_element(outputStream *st, const methodHandle& method, int bci) {
     Handle mirror (Thread::current(),  method->method_holder()->java_mirror());
@@ -632,9 +634,45 @@ static void print_stack_element_to_stream(outputStream* st, Handle mirror, int m
 }
 ```
 
+打印锁信息
+
 ```c++
 void javaVFrame::print_lock_info_on(outputStream* st, int frame_count) {
-    
+    if (frame_count == 0) {
+        // 栈顶
+        // 如果栈顶的方法名称是 wait，且方法所属的类是 Object 
+        if (method()->name() == vmSymbols::wait_name() &&
+                method()->method_holder()->name() == vmSymbols::java_lang_Object()) {
+            const char *wait_state = "waiting on";
+            // 局部变量表
+            StackValueCollection* locs = locals();
+            if (!locs->is_empty()) {
+                // 局部变量表不会空
+                // 由于当前的方法名叫 wait，且就在 Object 类中
+                // 那么 this 就是锁对象，而 this 在局部变量表的第 0 位
+                StackValue* sv = locs->at(0);
+                if (sv->type() == T_OBJECT) {
+                    // 再次确认类型是 Object
+                    Handle o = locs->at(0)->get_obj();
+                    // 打印方法名称和 waiting on
+                    print_locked_object_class_name(st, o, wait_state);
+                }
+            } else {
+                st->print_cr("\t- %s <no object reference available>", wait_state);
+            }
+        } else if (thread()->current_park_blocker() != NULL) {
+            oop obj = thread()->current_park_blocker();
+            Klass* k = obj->klass();
+            // park 状态，等待被 k 唤醒 ?
+            st->print_cr("\t- %s <" INTPTR_FORMAT "> (a %s)", "parking to wait for ", p2i(obj), k->external_name());
+        }
+    }
+    GrowableArray<MonitorInfo*>* mons = monitors();
+    if (!mons->is_empty()) {
+        for (int index = (mons->length()-1); index >= 0; index--) {
+            
+        }
+    }
 }
 
 ```
