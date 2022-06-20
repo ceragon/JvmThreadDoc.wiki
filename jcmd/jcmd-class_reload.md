@@ -351,11 +351,44 @@ jvmtiError VM_RedefineClasses::compare_and_normalize_class_versions(
                 break;
             case added:
                 new_flags = (jushort) k_new_method->access_flags().get_flags();
+                // 必须是私有的，且 final 和 static 满足其一
                 if ((new_flags & JVM_ACC_PRIVATE) == 0
                        // hack: private should be treated as final, but alas
                       || (new_flags & (JVM_ACC_FINAL|JVM_ACC_STATIC)) == 0
                      ) {
                     return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED;
+                }
+                {
+                    // 由于新增了方法，所以需要给方法安排一个常量表的位置
+                    u2 num = the_class->next_method_idnum();
+                    if (num == ConstMethod::UNSET_IDNUM) {
+                        // 常量表满了
+                        return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_ADDED;
+                    }
+                    // 新增方法的索引
+                    u2 new_num = k_new_method->method_idnum();
+                    // num 是分配给当前方法的位置，查一下这个位置在新类中是否被占了
+                    Method* idnum_owner = scratch_class->method_with_idnum(num);
+                    if (idnum_owner != NULL) {
+                        // 被占了，对调一下位置
+                        idnum_owner->set_method_idnum(new_num);
+                        idnum_owner->set_orig_method_idnum(k_new_method->orig_method_idnum());
+                    }
+                    // 没被占, 设置位置
+                    k_new_method->set_method_idnum(num);
+                    k_new_method->set_orig_method_idnum(num);
+                    if (thread->has_pending_exception()) {
+                      return JVMTI_ERROR_OUT_OF_MEMORY;
+                    }
+                }
+                break;
+            case deleted:
+                old_flags = (jushort) k_old_method->access_flags().get_flags();
+                // private final 或者 private static 方法可以删除
+                if ((old_flags & JVM_ACC_PRIVATE) == 0
+                        || (old_flags & (JVM_ACC_FINAL|JVM_ACC_STATIC)) == 0
+                        ) {
+                    return JVMTI_ERROR_UNSUPPORTED_REDEFINITION_METHOD_DELETED;
                 }
                 break;
         }
