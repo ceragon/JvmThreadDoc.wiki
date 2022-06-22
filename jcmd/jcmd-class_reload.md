@@ -396,3 +396,58 @@ jvmtiError VM_RedefineClasses::compare_and_normalize_class_versions(
     }
 }
 ```
+
+## 特殊的热加载测试
+
+### 测试成员变量的默认值
+
+java 源码如下
+
+```java
+public class TestReload {
+    private final int d = 6;
+    private static int c = 4;
+    private final static int b = 3;
+    private int a = 2;
+    public void testPrint() {
+        System.out.println(a);
+        System.out.println(b);
+        System.out.println(c);
+        System.out.println(d);
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        TestReload reload = new TestReload();
+        while (true) {
+            reload.testPrint();
+            TimeUnit.SECONDS.sleep(1L);
+        }
+    }
+}
+```
+
+在上面的例子中，只有变量 d 和 b 可以热加载，通过反汇编字节码得到如下结果
+
+```txt
+ 0: getstatic     #4                  // Field java/lang/System.out:Ljava/io/PrintStream;
+ 3: aload_0
+ 4: getfield      #3                  // Field a:I
+ 7: invokevirtual #5                  // Method java/io/PrintStream.println:(I)V
+10: getstatic     #4                  // Field java/lang/System.out:Ljava/io/PrintStream;
+13: iconst_3
+14: invokevirtual #5                  // Method java/io/PrintStream.println:(I)V
+17: getstatic     #4                  // Field java/lang/System.out:Ljava/io/PrintStream;
+20: getstatic     #7                  // Field c:I
+23: invokevirtual #5                  // Method java/io/PrintStream.println:(I)V
+26: getstatic     #4                  // Field java/lang/System.out:Ljava/io/PrintStream;
+29: bipush        6
+31: invokevirtual #5                  // Method java/io/PrintStream.println:(I)V
+34: return
+```
+
+对应的字节码如下，所以结论就是 final 的基本类型变量，直接被优化成了字节码，而不是 getField。
+
+- a: getfield
+- b: iconst_3
+- c: getstatic
+- d: bipush 6
