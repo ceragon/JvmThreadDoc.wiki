@@ -1,6 +1,6 @@
 # invokeDynamic params
 
-## 参数的赋值
+## 参数的初始化
 
 ```c++
 class ConstantPoolCache: public MetaspaceObj {
@@ -76,6 +76,7 @@ Rewriter::Rewriter(InstanceKlass* klass, const constantPoolHandle& cpool, Array<
         _cp_cache_map(initial_size: cpool->length() / 2),
         _invokedynamic_references_map(initial_size: cpool->length() / 2),
         _invokedynamic_cp_cache_map(initial_size: cpool->length() / 4) {
+    rewrite_bytecodes(CHECK);
     make_constant_pool_cache(THREAD);
 }
 ```
@@ -105,4 +106,52 @@ bool InstanceKlass::link_class_impl(bool throw_verifyerror, TRAPS) {
         }
     }
 }
+```
+
+## 参数的赋值
+
+```c++
+void Rewriter::rewrite_invokedynamic(address bcp, int offset, bool reverse) {
+    // bcp 字节码的地址
+    // p 字节码后面参数的地址
+    address p = bcp + offset;
+    if (!reverse) {
+        // 从参数的地址中取出 参数
+        int cp_index = Bytes::get_Java_u2(p);
+        // cp_index 是 invokeDynamic 指令后面的参数，同时也是个常量池的索引
+        
+        // cache_index 
+        int cache_index = add_invokedynamic_cp_cache_entry(cp_index);
+        int resolved_index = add_invokedynamic_resolved_references_entries(cp_index, cache_index);
+        // 一种修正
+        Bytes::put_native_u4(p, ConstantPool::encode_invokedynamic_index(cache_index));
+        // 也就是说 bcp 和 ref 是一一对应的
+        _patch_invokedynamic_bcps->push(p);
+        _patch_invokedynamic_refs->push(resolved_index);
+    }
+}
+
+
+```
+
+```c++
+class Rewriter: public StackObj {
+    GrowableArray<int>      _invokedynamic_cp_cache_map;
+    GrowableArray<int>      _invokedynamic_references_map;
+    int add_invokedynamic_cp_cache_entry(int cp_index) {
+        int cache_index = _invokedynamic_cp_cache_map.append(cp_index);
+        return cache_index + _first_iteration_cp_cache_limit;
+    }
+    int add_invokedynamic_resolved_references_entries(int cp_index, int cache_index) {
+        int ref_index = -1;
+        for (int entry = 0; entry < ConstantPoolCacheEntry::_indy_resolved_references_entries; entry++) {
+            const int index = _resolved_references_map.append(cp_index);
+            if (entry == 0) {
+                ref_index = index;
+            }
+            _invokedynamic_references_map.at_put_grow(index, cache_index, -1);
+        }
+        return ref_index;
+    }
+};
 ```
