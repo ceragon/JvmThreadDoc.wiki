@@ -144,7 +144,7 @@ void redefineClasses(JNIEnv * jnienv, JPLISAgent * agent, jobjectArray classDefi
     jsize       numDefs                         = 0;
     numDefs = (*jnienv)->GetArrayLength(jnienv, classDefinitions);
     jvmtiError  errorCode = JVMTI_ERROR_NONE;
-                    errorCode = (*jvmtienv)->RedefineClasses(jvmtienv, numDefs, classDefs);
+    errorCode = (*jvmtienv)->RedefineClasses(jvmtienv, numDefs, classDefs);
 }
 ```
 
