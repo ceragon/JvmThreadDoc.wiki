@@ -127,6 +127,37 @@ public class JStatLogger {
 }
 ```
 
+## monitoredVm
+
+```java
+public class MonitoredHostProvider extends MonitoredHost {
+    public MonitoredVm getMonitoredVm(VmIdentifier vmid, int interval)
+            throws MonitorException {
+        VmIdentifier nvmid = hostId.resolve(vmid);
+        return new LocalMonitoredVm(nvmid, interval);
+    }
+}
+```
+
+```java
+public class LocalMonitoredVm extends AbstractMonitoredVm {
+    public LocalMonitoredVm(VmIdentifier vmid, int interval) throws MonitorException {
+        super(vmid, interval);
+        this.pdb = new PerfDataBuffer(vmid);
+        listeners = new ArrayList<VmListener>();
+    }
+}
+```
+
+```java
+public class PerfDataBuffer extends AbstractPerfDataBuffer {
+    public PerfDataBuffer(VmIdentifier vmid) throws MonitorException {
+        ByteBuffer bb = perf.attach(vmid.getLocalVmId(), vmid.getMode());
+        createPerfDataBuffer(bb, vmid.getLocalVmId());
+    }
+}
+```
+
 ## row 内容的产生
 
 ```java
@@ -238,5 +269,15 @@ public class Parser {
             e = e1;
         }
     }
+}
+```
+
+## perfdata 的 枚举
+
+```c++
+enum CounterNS {
+    JAVA_NS,
+    COM_NS,
+    SUN_NS,
 }
 ```
