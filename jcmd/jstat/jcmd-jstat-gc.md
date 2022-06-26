@@ -132,3 +132,35 @@ void MetaspaceCounters::initialize_performance_counters() {
                                                capacity(), max_capacity(), used());
 }
 ```
+
+### 压缩类指针空间
+
+```c++
+void CompressedClassSpaceCounters::initialize_performance_counters() {
+    const char* ns = "compressedclassspace";
+    if (UseCompressedClassPointers) {
+        size_t min_capacity = 0;
+        _perf_counters = new MetaspacePerfCounters(ns, min_capacity, capacity(),
+                                                 max_capacity(), used());
+    } else {
+        _perf_counters = new MetaspacePerfCounters(ns, 0, 0, 0, 0);
+    }
+}
+```
+
+### collector 统计
+
+```c++
+G1MonitoringSupport::G1MonitoringSupport(G1CollectedHeap* g1h) :
+          _g1h(g1h){
+    // YGC
+    _incremental_collection_counters =
+        new CollectorCounters("G1 incremental collections", 0);
+    // FGC
+    _full_collection_counters =
+        new CollectorCounters("G1 stop-the-world full collections", 1);
+    // CGC
+    _conc_collection_counters =
+        new CollectorCounters("G1 stop-the-world phases", 2);
+}
+```
