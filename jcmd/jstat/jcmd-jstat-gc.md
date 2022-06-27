@@ -1,19 +1,19 @@
 # jstat gc
 
-## gc
+## gc 统计变量
 
-### 整理
+### perf 映射表
 
-| name  | perf key                                                                                           ||
-|-------|----------------------------------------------------------------------------------------------------|-----|
-| S0C   | sun.gc.generation.0.space.1.capacity                                                               ||
-| S1C   | sun.gc.generation.0.space.2.capacity                                                               ||
-| S0U   | sun.gc.generation.0.space.1.used                                                                   |     |
-| S1U   | sun.gc.generation.0.space.2.used                                                                   |     |
-| EC    | sun.gc.generation.0.space.0.capacity                                                               ||
-| EU    | sun.gc.generation.0.space.0.used                                                                   ||
-| OC    | sun.gc.generation.1.space.0.capacity                                                               ||
-| OU    | sun.gc.generation.1.space.0.used                                                                   ||
+| name  | perf key                                                                                           | jvm var             |
+|-------|----------------------------------------------------------------------------------------------------|---------------------|
+| S0C   | sun.gc.generation.0.space.1.capacity                                                               | no used             |
+| S1C   | sun.gc.generation.0.space.2.capacity                                                               | to_counters         |
+| S0U   | sun.gc.generation.0.space.1.used                                                                   | no used             |
+| S1U   | sun.gc.generation.0.space.2.used                                                                   | to_counters         |
+| EC    | sun.gc.generation.0.space.0.capacity                                                               | eden_counters       |
+| EU    | sun.gc.generation.0.space.0.used                                                                   | eden_counters       |
+| OC    | sun.gc.generation.1.space.0.capacity                                                               | old_space_counters  |
+| OU    | sun.gc.generation.1.space.0.used                                                                   | old_space_counters  |
 | MC    | sun.gc.metaspace.capacity                                                                          ||
 | MU    | sun.gc.metaspace.used                                                                              ||
 | CCSC  | sun.gc.compressedclassspace.capacity                                                               ||
@@ -21,7 +21,7 @@
 | YGC   | sun.gc.collector.0.invocations                                                                     ||
 | YGCT  | sun.gc.collector.0.time/sun.os.hrt.frequency                                                       ||
 | FGC   | sun.gc.collector.1.invocations                                                                     ||
-| FGCT  | sun.gc.collector.1.time/sun.os.hrt.frequency                                                       |     |
+| FGCT  | sun.gc.collector.1.time/sun.os.hrt.frequency                                                       |                     |
 | CGC   | sun.gc.collector.2.invocations                                                                     ||
 | CGCT  | sun.gc.collector.2.time/sun.os.hrt.frequency                                                       |
 | GCT   | (sun.gc.collector.0.time + sun.gc.collector.1.time + sun.gc.collector.2.time)/sun.os.hrt.frequency ||
@@ -164,3 +164,199 @@ G1MonitoringSupport::G1MonitoringSupport(G1CollectedHeap* g1h) :
         new CollectorCounters("G1 stop-the-world phases", 2);
 }
 ```
+
+```c++
+CollectorCounters::CollectorCounters(const char* name, int ordinal) {
+    const char* cns = PerfDataManager::name_space("collector", ordinal);
+    strcpy(_name_space, cns);
+    
+    cname = PerfDataManager::counter_name(_name_space, "invocations");
+    _invocations = PerfDataManager::create_counter(SUN_GC, cname,
+                                                   PerfData::U_Events, CHECK);
+    // time 的单位应该是
+    cname = PerfDataManager::counter_name(_name_space, "time");
+    _time = PerfDataManager::create_counter(SUN_GC, cname, PerfData::U_Ticks,
+                                            CHECK);
+}
+```
+
+### frequency
+
+```c++
+void StatSampler::create_misc_perfdata() {
+    // 频率的单位是纳秒，1 s = 10^9 ns
+    PerfDataManager::create_constant(SUN_OS, "hrt.frequency",
+                                   PerfData::U_Hertz, os::elapsed_frequency(),
+                                   CHECK);
+}
+```
+
+```c++
+const jlong NANOSECS_PER_SEC      = CONST64(1000000000);
+jlong os::elapsed_frequency() {
+    // 10的9次方
+    return NANOSECS_PER_SEC; // nanosecond resolution
+}
+```
+
+## heap space 相关计算
+
+### 结构体
+
+```c++
+class G1MonitoringSupport : public CHeapObj<mtGC> {
+    size_t _eden_committed;
+    size_t _eden_used;
+    size_t _survivor_committed;
+    size_t _survivor_used;
+    size_t _old_committed;
+    size_t _old_used;
+    
+    size_t eden_space_committed() {
+        return _eden_committed;
+    }
+    size_t eden_space_used() {
+        return _eden_used;
+    }
+    size_t survivor_space_committed()   { 
+        return _survivor_committed;   
+    }
+    size_t survivor_space_used()        { 
+        return _survivor_used;        
+    }
+    size_t old_space_committed()        {
+        return _old_committed;        
+    }
+    size_t old_space_used()             {
+        return _old_used;             
+    }
+};
+```
+
+```c++
+class G1CollectedHeap : public CollectedHeap {
+    size_t _summary_bytes_used;
+};
+
+size_t G1CollectedHeap::used_unlocked() const {
+    return _summary_bytes_used;
+}
+```
+
+### capacity
+
+```c++
+void G1MonitoringSupport::update_sizes() {
+    recalculate_sizes();
+    
+    eden_counters()->update_capacity(pad_capacity(eden_space_committed()));
+    eden_counters()->update_used(eden_space_used());
+    
+    to_counters()->update_capacity(pad_capacity(survivor_space_committed()));
+    to_counters()->update_used(survivor_space_used());
+    
+    old_space_counters()->update_capacity(pad_capacity(old_space_committed()));
+    old_space_counters()->update_used(old_space_used());
+    
+}
+
+void G1MonitoringSupport::recalculate_sizes() {
+    // young 的当前 region 数量
+    uint young_list_length = _g1h->young_regions_count();
+    // survivor 的当前 region 数量
+    uint survivor_list_length = _g1h->survivor_regions_count();
+    // eden 的当前 region 数量
+    uint eden_list_length = young_list_length - survivor_list_length;
+    // young 的最大数量
+    uint young_list_max_length = _g1h->g1_policy()->young_list_max_length();
+    // eden 的最大数量 = young max - survivor size
+    uint eden_list_max_length = young_list_max_length - survivor_list_length;
+    
+    _eden_used = (size_t) eden_list_length * HeapRegion::GrainBytes;
+    _survivor_used = (size_t) survivor_list_length * HeapRegion::GrainBytes;
+    // java 堆总使用空间
+    _overall_used = _g1h->used_unlocked();
+    // old used = 参数1 - 参数2 = 总使用空间 - eden used - survivor used
+    _old_used = subtract_up_to_zero(_overall_used, _eden_used + _survivor_used);
+    // survivor 的容量，因为 g1 的 survivor 没有实际的容量，只有虚拟的上限。所以默认认为 used == capacity
+    _survivor_committed = _survivor_used;
+    // 暂时设置为 old used
+    _old_committed = HeapRegion::align_up_to_region_byte_size(_old_used);
+    
+    // g1 的当前容量（非物理的上限，除非 -Xms == -Xmx）
+    _overall_committed = _g1h->capacity();
+    size_t committed = _overall_committed;
+    // 目前的这个 committed 就是 all_commited - (survivor used + old used)
+    committed -= _survivor_committed + _old_committed;
+    // eden 的 capacity
+    _eden_committed = (size_t) eden_list_max_length * HeapRegion::GrainBytes;
+    _eden_committed = MIN2(_eden_committed, committed);
+    
+    committed -= _eden_committed;
+    // 多出来的空间，分给 old
+    _old_committed += committed;
+    // 年轻代的整体容量 = eden capacity + survivor used
+    _young_gen_committed = _eden_committed + _survivor_committed;
+    _eden_used = MIN2(_eden_used, _eden_committed);
+}
+```
+
+#### used_unlocked
+
+java 堆的总使用空间
+
+```c++
+size_t G1CollectedHeap::used_unlocked() const {
+    return _summary_bytes_used;
+}
+```
+
+```c++
+void G1CollectedHeap::decrease_used(size_t bytes) {
+    _summary_bytes_used -= bytes;
+}
+void G1CollectedHeap::set_used(size_t bytes) {
+    _summary_bytes_used = bytes;
+}
+void G1CollectedHeap::increase_used(size_t bytes) {
+    _summary_bytes_used += bytes;
+}
+```
+
+
+
+#### used
+
+```c++
+class G1MonitoringSupport : public CHeapObj<mtGC> {
+    size_t _eden_committed;
+    size_t _eden_used;
+    size_t eden_space_used()            {
+        return _eden_used;            
+    }
+};
+
+void G1MonitoringSupport::update_eden_size() {
+    recalculate_eden_size();
+    // 更新 eden used
+    eden_counters()->update_used(eden_space_used());
+}
+
+void G1MonitoringSupport::recalculate_eden_size() {
+    // 当前年轻代占用的 region 数量
+    uint young_region_num = _g1h->young_regions_count();
+    // _young_region_num: 旧值
+    if (young_region_num > _young_region_num) {
+        // 增长的数量
+        uint diff = young_region_num - _young_region_num;
+        // 实际的大小（不考虑 region 内的实际对象占用，默认认为整个 region 都占用了）
+        _eden_used += (size_t) diff * HeapRegion::GrainBytes;
+        // _eden_committed: 是 eden 区的容量 
+        _eden_used = MIN2(_eden_used, _eden_committed);
+        // 记录 young_region 大小
+        _young_region_num = young_region_num;
+    }
+}
+```
+
+
