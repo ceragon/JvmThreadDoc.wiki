@@ -360,3 +360,31 @@ void G1MonitoringSupport::recalculate_eden_size() {
 ```
 
 
+
+
+## 常用指令
+
+打印 gc 的具体值
+
+```shell
+$ jstat -gc 23216
+S0C    S1C    S0U    S1U      EC       EU        OC         OU       MC     MU    CCSC   CCSU   YGC     YGCT    FGC    FGCT    CGC    CGCT     GCT
+0.0   7168.0  0.0   7168.0 131072.0 92160.0  3704832.0   785227.9  357448.0 343382.1 45388.0 40007.2    743    6.652   0      0.000  276     6.103   12.755
+```
+
+打印 gc 的百分比和 gc 的原因
+
+```shell
+$ jstat -gccause 23216
+S0     S1     E      O      M     CCS    YGC     YGCT    FGC    FGCT    CGC    CGCT     GCT    LGCC                 GCC
+0.00 100.00  14.96  21.17  96.19  88.31    763    6.851     0    0.000   290    6.373   13.224 G1 Evacuation Pause  No GC
+```
+
+打印 gc 的百分比
+
+```shell
+$ jstat -gcutil 23216
+S0     S1     E      O      M     CCS    YGC     YGCT    FGC    FGCT    CGC    CGCT     GCT
+0.00 100.00  84.73  21.42  96.21  88.39    776    7.008     0    0.000   300    6.642   13.649
+```
+
