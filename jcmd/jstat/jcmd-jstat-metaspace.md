@@ -75,10 +75,50 @@ size_t CompressedClassSpaceCounters::max_capacity() {
 }
 ```
 
-```shell
+```c++
 size_t MetaspaceUtils::reserved_bytes(Metaspace::MetadataType mdtype) {
     VirtualSpaceList* list = Metaspace::get_space_list(mdtype);
     return list == NULL ? 0 : list->reserved_bytes();
+}
+```
+
+#### ClassType 的 list 空间赋值
+
+```c++
+void Metaspace::initialize_class_space(ReservedSpace rs) {
+    _class_space_list = new VirtualSpaceList(rs);
+}
+```
+
+```c++
+void Metaspace::allocate_metaspace_compressed_klass_ptrs(char* requested_addr, address cds_base) {
+    ReservedSpace metaspace_rs = ReservedSpace(compressed_class_space_size(),
+                                             _reserve_alignment,
+                                             large_pages,
+                                             requested_addr);
+    initialize_class_space(metaspace_rs);
+}
+```
+
+compressed_class_space_size 的计算
+
+```c++
+product(size_t, CompressedClassSpaceSize, 1*G,                            \
+          "Maximum size of class area in Metaspace when compressed "        \
+          "class pointers are used")                                        \
+          range(1*M, 3*G)                                                   \
+void Metaspace::ergo_initialize() {
+    set_compressed_class_space_size(CompressedClassSpaceSize);
+}
+```
+
+小结一下：如果开启了压缩类指针，那么空间的上限就是 3G，这是由 CompressedClassSpaceSize 参数本身决定的。
+
+## 元空间相关参数的初始化
+
+```c++
+void Metaspace::ergo_initialize() {
+    
 }
 ```
 
