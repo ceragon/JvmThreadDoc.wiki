@@ -21,7 +21,105 @@ $ jmap -histo:live pid
 ```java
 public class JMap {
     public static void main(String[] args) throws Exception {
-        
+        if (option.equals("-histo")) {
+            histo(pid, "");
+        } else if (option.startsWith("-histo:")) {
+            histo(pid, option.substring("-histo:".length()));
+        } else if (option.startsWith("-dump:")) {
+            dump(pid, option.substring("-dump:".length()));
+        } else if (option.equals("-finalizerinfo")) {
+            executeCommandForPid(pid, "jcmd", "GC.finalizer_info");
+        } else if (option.equals("-clstats")) {
+            executeCommandForPid(pid, "jcmd", "GC.class_stats");
+        } 
     }
 }
+```
+
+### 以 histo 为例
+
+```java
+public class JMap {
+    private static void histo(String pid, String options)
+            throws AttachNotSupportedException, IOException,
+            UnsupportedEncodingException {
+        String liveopt = "-all";
+        if (subopt.equals("live")) {
+            liveopt = "-live";
+        }
+        executeCommandForPid(pid, "inspectheap", liveopt, parallel);
+    }
+
+    private static void executeCommandForPid(String pid, String command, Object ... args)
+            throws AttachNotSupportedException, IOException,
+            UnsupportedEncodingException {
+        VirtualMachine vm = VirtualMachine.attach(pid);
+        HotSpotVirtualMachine hvm = (HotSpotVirtualMachine) vm;
+        try (InputStream in = hvm.executeCommand(command, args)) {
+            byte b[] = new byte[256];
+            int n;
+            do {
+                n = in.read(b);
+                if (n > 0) {
+                    String s = new String(b, 0, n, "UTF-8");
+                    System.out.print(s);
+                }
+            } while (n > 0); 
+        }
+        vm.detach();
+    }
+}
+```
+
+```java
+public abstract class HotSpotVirtualMachine extends VirtualMachine {
+    public InputStream executeCommand(String cmd, Object ... args) throws IOException {
+        return execute(cmd, args);
+    }
+}
+```
+
+```java
+public class VirtualMachineImpl extends HotSpotVirtualMachine {
+    String socket_path;
+    InputStream execute(String cmd, Object ... args) throws AgentLoadException, IOException {
+        int s = socket();
+        connect(s, socket_path);
+        IOException ioe = null;
+        
+        // 写协议类型和命令
+        writeString(s, PROTOCOL_VERSION);
+        writeString(s, cmd);
+        // 写入参数
+        for (int i=0; i<3; i++) {
+            if (i < args.length && args[i] != null) {
+                writeString(s, (String)args[i]);
+            } else {
+                writeString(s, "");
+            }
+        }
+
+        SocketInputStream sis = new SocketInputStream(s);
+        int completionStatus;
+        completionStatus = readInt(sis);
+
+        return sis;
+    }
+}
+```
+
+## jvm 文件socket 接口
+
+```java
+public class VirtualMachineImpl extends HotSpotVirtualMachine {
+    static native int socket() throws IOException;
+    static native void connect(int fd, String path) throws IOException;
+    static native void write(int fd, byte buf[], int off, int bufLen) throws IOException;
+}
+```
+
+### socket
+
+```java
+
 ```
