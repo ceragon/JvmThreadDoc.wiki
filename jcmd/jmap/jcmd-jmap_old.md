@@ -120,6 +120,34 @@ public class VirtualMachineImpl extends HotSpotVirtualMachine {
 
 ### socket
 
-```java
+```c++
+JNIEXPORT jint JNICALL Java_sun_tools_attach_VirtualMachineImpl_socket
+  (JNIEnv *env, jclass cls)
+{
+    int fd = socket(PF_UNIX, SOCK_STREAM, 0);
+    return (jint)fd;
+}
+```
 
+### connect
+
+```c++
+JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_connect
+  (JNIEnv *env, jclass cls, jint fd, jstring path)
+{
+    const char* p = GetStringPlatformChars(env, path, &isCopy);
+    struct sockaddr_un addr;
+    strncpy(addr.sun_path, p, sizeof(addr.sun_path) - 1);
+    connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+}
+```
+
+### write
+
+```c++
+JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_write
+  (JNIEnv *env, jclass cls, jint fd, jbyteArray ba, jint off, jint bufLen)
+{
+    
+}
 ```
