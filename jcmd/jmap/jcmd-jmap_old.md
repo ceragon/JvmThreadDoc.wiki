@@ -148,6 +148,85 @@ JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_connect
 JNIEXPORT void JNICALL Java_sun_tools_attach_VirtualMachineImpl_write
   (JNIEnv *env, jclass cls, jint fd, jbyteArray ba, jint off, jint bufLen)
 {
-    
+    write(fd, buf, len)
 }
+```
+
+## jvm 执行指令
+
+```c++
+static AttachOperationFunctionInfo funcs[] = {
+  { "agentProperties",  get_agent_properties },
+  { "datadump",         data_dump },
+  { "dumpheap",         dump_heap },
+  { "load",             load_agent },
+  { "properties",       get_system_properties },
+  { "threaddump",       thread_dump },
+  { "inspectheap",      heap_inspection },
+  { "setflag",          set_flag },
+  { "printflag",        print_flag },
+  { "jcmd",             jcmd },
+  { NULL,               NULL }
+};
+```
+
+```c++
+static jint heap_inspection(AttachOperation* op, outputStream* out) {
+    bool live_objects_only = true;
+    const char* arg0 = op->arg(0);
+    live_objects_only = strcmp(arg0, "-live") == 0;
+    
+    VM_GC_HeapInspection heapop(out, live_objects_only /* request full gc */);
+    VMThread::execute(&heapop);
+    return JNI_OK;
+}
+```
+
+### HeapInspection & GC
+
+```c++
+class VM_GC_HeapInspection: public VM_GC_Operation {
+    outputStream* _out;
+    bool _full_gc;
+    
+};
+
+void VM_GC_HeapInspection::doit() {
+    if (_full_gc) {
+        // 执行 fullgc
+        collect()
+    }
+    HeapInspection inspect(_csv_format, _print_help, _print_class_stats,
+                         _columns);
+    inspect.heap_inspection(_out);
+}
+
+bool VM_GC_HeapInspection::collect() {
+    if (GCLocker::is_active()) {
+        return false;
+    }
+    Universe::heap()->collect_as_vm_thread(GCCause::_heap_inspection);
+    return true;
+}
+```
+
+### gc
+
+```c++
+void CollectedHeap::collect_as_vm_thread(GCCause::Cause cause) {
+    switch (cause) {
+        case GCCause::_heap_inspection:
+        case GCCause::_heap_dump:
+        case GCCause::_metadata_GC_threshold : {
+            do_full_collection(false);        // don't clear all soft refs
+            break;
+        }
+    }
+}
+```
+
+### HeapInspection
+
+```c++
+
 ```
