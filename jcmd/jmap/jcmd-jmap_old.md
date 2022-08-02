@@ -18,6 +18,8 @@ $ jmap -histo:live pid
 
 ## 显示源码
 
+以 histo 为例
+
 ```java
 public class JMap {
     public static void main(String[] args) throws Exception {
