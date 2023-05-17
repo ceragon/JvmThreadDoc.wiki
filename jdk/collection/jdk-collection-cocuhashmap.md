@@ -193,6 +193,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
                     if (tabAt(tab, i) == f) {
                         // hash
                         if (fh >= 0) {
+                            // 树或者队列的 size
                             binCount = 1;
                             for (Node<K, V> e = f; ; ++binCount) {
                                 // ek：element key
@@ -236,8 +237,7 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
 
     private final void addCount(long x, int check) {
         long b, s;
-        // check 表示遍历链表查找空位的次数。如果 = 0，表示本次添加元素不涉及链表的添加
-        // 换个说法，没有发生hash碰撞
+        // check 表示遍历链表查找空位的次数。如果 = 0，表示本次添加元素不涉及链表的添加(换个说法，没有发生hash碰撞)
         if (check >= 0) {
             Node<K, V>[] tab, nt;
             int n, sc;
@@ -246,9 +246,9 @@ public class ConcurrentHashMap<K, V> extends AbstractMap<K, V> implements Concur
                 int rs = resizeStamp(n) << RESIZE_STAMP_SHIFT;
                 if (sc < 0) {
                     // 说明正在扩容
-                } else if (U.compareAndSetInt(this, SIZECTL, sc, rs + 2)) {
-                    transfer(tab, null);
-                }
+                    if (U.compareAndSetInt(this, SIZECTL, sc, sc + 1))
+                        transfer(tab, nt);
+                } 
                 s = sumCount();
             }
         }
