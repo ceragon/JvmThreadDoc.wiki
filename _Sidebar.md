@@ -4,5 +4,7 @@
 
 # G1 GC 相关
 
-## [G1 GC 启动并发标记条件](g1-mark-Conc_Mark)
-## [G1 Mixed GC 启动条件](g1-evacuation-Mixed_GC_Condition)
+## [G1 垃圾收集器简介](第1部分：G1垃圾收集器简介)
+## [G1 Young GC 启动条件解析](g1-evacuation_Young_GC_Condition)
+## [G1 GC 启动并发标记的解析](g1-mark-Conc_Mark)
+## [G1 Mixed GC 启动条件解析](g1-evacuation-Mixed_GC_Condition)
